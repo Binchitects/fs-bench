@@ -33,11 +33,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fsb"
           "$FSB" test -t "$RUNNER_TEMP/fsb" --profile quick --no-color --json test-results.json --md test-report.md
 
-      - name: Smoke benchmark
+      - name: Smoke benchmark (2 rounds, so the statistics path runs)
         shell: bash
         run: |
-          "$FSB" bench -t "$RUNNER_TEMP/fsb" --profile quick --file-size 128M --duration 1s --files 1000 --tree-files 300 \
-            --no-color --json bench-results.json --md bench-report.md
+          "$FSB" bench -t "$RUNNER_TEMP/fsb" --profile quick --repeat 2 --file-size 128M --duration 0.5s --files 1000 \
+            --tree-files 300 --no-color --json bench-results.json --md bench-report.md --html bench-report.html \
+            --csv bench.csv --log bench-runs.jsonl
+
+      - name: Merge saved results
+        shell: bash
+        run: |
+          "$FSB" report bench-results.json=first bench-runs.jsonl=second --no-color --html merged-report.html
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -48,3 +54,6 @@ jobs:
             build/Release/fsbench.exe
             *-results.json
             *-report.md
+            *-report.html
+            *.csv
+            *.jsonl

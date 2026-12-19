@@ -7,6 +7,12 @@
 
 namespace fsb::plat {
 
+double background_cpu(const CpuTimes& a, const CpuTimes& b) {
+    if (!a.valid || !b.valid || b.total_s <= a.total_s) return -1;
+    double other = (b.busy_s - a.busy_s) - (b.self_s - a.self_s);
+    return std::clamp(other / (b.total_s - a.total_s), 0.0, 1.0);
+}
+
 ErrKind classify_errno(int e) {
     switch (e) {
         case 0: return ErrKind::None;

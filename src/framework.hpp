@@ -1,6 +1,7 @@
 // Test / benchmark registry, execution contexts and assertion helpers.
 #pragma once
 
+#include <cmath>
 #include <functional>
 #include <map>
 #include <optional>
@@ -10,6 +11,7 @@
 
 #include "common.hpp"
 #include "platform.hpp"
+#include "stats.hpp"
 
 namespace fsb {
 
@@ -30,12 +32,18 @@ struct Config {
     std::vector<std::string> io_modes;   // "buffered", "direct"
     size_t meta_files = 10000;           // files for metadata benchmarks
     size_t tree_files = 5000;            // files for tree copy/move/delete benchmarks
+    std::vector<int> read_pcts;          // read share (%) of the random read/write mix sweep
     uint64_t seed = 0x5EEDF00Dull;
+
+    unsigned repeat = 1;                 // measured rounds of every benchmark
+    unsigned warmup = 0;                 // unrecorded rounds before the measured ones
+    double cooldown_s = 0;               // pause before each benchmark case
+    bool sync_between = true;            // flush the filesystem before each benchmark case
 
     bool keep = false;
     bool verbose = false;
     bool color = true;
-    std::string json_out, csv_out, md_out;
+    std::string json_out, csv_out, md_out, html_out, log_out;
 };
 
 void apply_profile(Config& cfg, const std::string& profile);
@@ -55,20 +63,59 @@ struct TestResult {
     std::string id() const { return category + "/" + name; }
 };
 
+// The headline number of a result: throughput, operation rate, or the duration of a single operation.
+enum class Unit { BytesPerSec, OpsPerSec, Seconds };
+const char* unit_name(Unit u);  // "B/s", "ops/s", "s"
+std::string fmt_value(double v, Unit u);
+inline bool higher_is_better(Unit u) { return u != Unit::Seconds; }
+
 struct BenchResult {
     std::string target;
     std::string category, name, params;
+    unsigned round = 1;   // 1-based measured round; warm-up rounds are not recorded
     double seconds = 0;
     uint64_t bytes = 0;  // payload bytes moved (0 if not a throughput test)
     uint64_t ops = 0;    // operations completed
     bool has_latency = false;
     LatencySummary lat;
+    std::vector<double> timeline;  // throughput (or op rate) per interval during the run
+    double timeline_interval_s = 0;
     std::string note;
     bool failed = false;  // benchmark aborted with an error (message in note)
 
     std::string id() const { return category + "/" + name; }
+    std::string key() const { return id() + "|" + params; }
     double bytes_per_sec() const { return seconds > 0 ? static_cast<double>(bytes) / seconds : 0; }
     double ops_per_sec() const { return seconds > 0 ? static_cast<double>(ops) / seconds : 0; }
+    Unit unit() const { return bytes > 0 ? Unit::BytesPerSec : ops == 1 ? Unit::Seconds : Unit::OpsPerSec; }
+    double value() const;  // in unit()
+};
+
+// All runs of one benchmark case on one target, with statistics across runs.
+struct BenchAggregate {
+    std::string target;
+    std::string category, name, params;
+    Unit unit = Unit::OpsPerSec;
+    std::vector<double> values;    // headline value of each successful run, in round order
+    std::vector<unsigned> rounds;
+    unsigned failed_runs = 0;
+    std::string error;             // message of the last failed run
+    stats::Sample stats;
+    stats::Sample p99_runs;        // run-to-run spread of the per-run p99 latency (ns)
+    bool has_latency = false;
+    LatencySummary lat;            // pooled over every operation of every run
+    std::vector<double> timeline;  // timeline of the run closest to the median
+    double timeline_interval_s = 0;
+    std::string note;
+
+    std::string id() const { return category + "/" + name; }
+    std::string key() const { return id() + "|" + params; }
+};
+
+// One benchmark case on a target compared with the same case on the baseline (first) target.
+struct BenchComparison {
+    std::string key, target, baseline;
+    stats::Comparison cmp;
 };
 
 struct Feature {
@@ -80,17 +127,48 @@ struct Feature {
 struct TargetInfo {
     fs::path path;
     plat::FsInfo fs;
+    std::string name;  // label given with `fsbench report FILE=LABEL`; preferred in report columns
+};
+
+// One benchmark round on one target.
+struct RoundInfo {
+    std::string target;
+    unsigned round = 0;     // measured round number; 0 for warm-up rounds
+    double seconds = 0;
+    double background_cpu = -1;  // share of CPU capacity used by other processes, -1 if unknown
+};
+
+// How one measured round performed relative to the typical run of each case, pooled over all cases
+// with at least 3 rounds. Reveals conditions that changed during the run (SSD write cache filling,
+// garbage collection, thermal throttling, other I/O) even when each case has too few rounds to show it.
+struct RoundEffect {
+    std::string target;
+    unsigned round = 0;
+    double rel = 1;              // median over cases of value / case median, oriented so > 1 means faster
+    double rel_q1 = 1, rel_q3 = 1;
+    unsigned cases = 0;          // cases that contributed
+    unsigned best = 0, worst = 0;  // cases in which this round was the fastest / the slowest
+    bool flagged() const { return cases >= 5 && std::abs(rel - 1) >= 0.10; }
 };
 
 struct RunSummary {
     plat::SystemInfo sys;
     std::vector<TargetInfo> targets;
     std::vector<TestResult> tests;
-    std::vector<BenchResult> benches;
+    std::vector<BenchResult> benches;       // every measured run
+    std::vector<BenchAggregate> aggregates;  // per target and case, filled by analyze()
+    std::vector<BenchComparison> comparisons;
+    std::vector<RoundInfo> rounds;
+    std::vector<RoundEffect> round_effects;  // filled by analyze()
+    std::vector<unsigned> loaded_rounds;  // `fsbench report`: round of each run as stored in its file
     std::vector<Feature> features;
     std::string started_at;
     double total_seconds = 0;
+    Config cfg;  // effective settings, for the report
 };
+
+// Groups runs into aggregates (in first-seen order) and compares every target with the first one.
+void analyze(RunSummary& sum);
 
 // ---------------------------------------------------------------- control-flow signals
 
@@ -148,6 +226,7 @@ public:
     // True if direct I/O works on this filesystem (probed once).
     bool direct_io_supported();
     const fs::path shared_dir;
+    unsigned round = 1;  // current round (warm-up rounds included), varies random offsets between rounds
 
 private:
     std::function<void(const BenchResult&)> sink_;
@@ -185,10 +264,13 @@ bool selected(const Config& cfg, const std::string& id);
 // ---------------------------------------------------------------- runner
 
 class Console;
+class RunLog;
 void run_tests(const Config& cfg, RunSummary& sum, const TargetInfo& target, const fs::path& work,
                const std::optional<fs::path>& alt_work, Console& con);
+// Runs every selected benchmark cfg.warmup + cfg.repeat times, round-robin (all cases, then again),
+// so slow drift spreads over all cases instead of biasing one.
 void run_benches(const Config& cfg, RunSummary& sum, const TargetInfo& target, const fs::path& work,
-                 const std::optional<fs::path>& alt_work, Console& con);
+                 const std::optional<fs::path>& alt_work, Console& con, RunLog* log);
 
 // Removes a tree even if it contains read-only entries.
 void force_remove_all(const fs::path& p);

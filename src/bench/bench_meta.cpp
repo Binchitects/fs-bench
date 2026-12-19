@@ -8,24 +8,6 @@ using namespace bu;
 
 namespace {
 
-template <typename F>
-BenchResult time_ops(size_t n, F op) {
-    LatencyRecorder rec;
-    rec.reserve(n);
-    Timer t;
-    for (size_t i = 0; i < n; ++i) {
-        uint64_t t0 = now_ns();
-        op(i);
-        rec.add(now_ns() - t0);
-    }
-    BenchResult r;
-    r.seconds = t.elapsed_s();
-    r.ops = n;
-    r.has_latency = true;
-    r.lat = rec.summarize();
-    return r;
-}
-
 void emit(BenchContext& ctx, BenchResult r, const std::string& name, const std::string& params) {
     r.category = "meta";
     r.name = name;
@@ -181,6 +163,129 @@ FSB_BENCH(meta, tree_walk, "recursive traversal + stat of a deep directory tree"
     r.ops = entries;
     r.note = "warm cache";
     emit(ctx, r, "tree_walk_stat", cat("entries=", entries));
+}
+
+FSB_BENCH(meta, file_size_sweep, "create+write, warm read and delete of many files at 1K..256K (files/s and MB/s)") {
+    const uint64_t budget = std::min<uint64_t>(ctx.cfg.file_size, 256ull << 20);
+    AlignedBuffer buf(256 << 10);
+    ctx.rng.fill(buf.data(), buf.size());
+    for (size_t size : {1u << 10, 4u << 10, 16u << 10, 64u << 10, 256u << 10}) {
+        const size_t n = std::max<size_t>(std::min<size_t>(ctx.cfg.meta_files, budget / size), 16);
+        fs::path d = ctx.path(cat("sweep_", size));
+        fs::create_directories(d);
+        const std::string pr = cat(size_name(size), " N=", n);
+        auto r = time_ops(n, [&](size_t i) {
+            File f = File::open(d / fname(i), write | create | truncate);
+            f.pwrite(buf.data(), size, 0);
+        });
+        r.bytes = n * size;
+        emit(ctx, r, "file_size_sweep", "create+write " + pr);
+        r = time_ops(n, [&](size_t i) {
+            File f = File::open(d / fname(i), read);
+            f.pread(buf.data(), size, 0);
+        });
+        r.bytes = n * size;
+        r.note = "warm cache";
+        emit(ctx, r, "file_size_sweep", "read " + pr);
+        emit(ctx, time_ops(n, [&](size_t i) { fs::remove(d / fname(i)); }), "file_size_sweep", "delete " + pr);
+    }
+}
+
+FSB_BENCH(meta, dir_scaling, "create, stat and delete 1000 files in directories already holding 100..N entries") {
+    std::vector<size_t> sizes = {100, 1000, 10000};
+    if (ctx.cfg.meta_files > 10000) sizes.push_back(ctx.cfg.meta_files);
+    const size_t k = 1000;
+    for (size_t entries : sizes) {
+        fs::path d = ctx.path(cat("dir_", entries));
+        fs::create_directories(d);
+        for (size_t i = 0; i < entries; ++i) File::open(d / cat("pre_", i), write | create);
+        const std::string pr = cat("entries=", entries);
+        emit(ctx, time_ops(k, [&](size_t i) { File::open(d / fname(i), write | create | exclusive); }), "dir_scaling",
+             "create " + pr);
+        Rng rng(entries);
+        emit(ctx, time_ops(k, [&](size_t) { plat::stat_path(d / cat("pre_", rng.below(entries))); }), "dir_scaling",
+             "stat " + pr);
+        emit(ctx, time_ops(k, [&](size_t i) { fs::remove(d / fname(i)); }), "dir_scaling", "delete " + pr);
+        fs::remove_all(d);
+    }
+}
+
+FSB_BENCH(meta, lookup, "path lookups: stat of existing and missing names, open of missing names, stat 16 levels deep") {
+    const size_t n = ctx.cfg.meta_files;
+    fs::path d = ctx.path("names");
+    fs::create_directories(d);
+    for (size_t i = 0; i < 100; ++i) File::open(d / fname(i), write | create);
+    fs::path deep = ctx.path("deep");
+    for (int i = 0; i < 16; ++i) deep /= cat("level", i);
+    fs::create_directories(deep);
+    File::open(deep / "leaf", write | create);
+    const std::string pr = cat("N=", n);
+    emit(ctx, time_ops(n, [&](size_t i) { plat::stat_path(d / fname(i % 100)); }), "lookup", "stat existing " + pr);
+    emit(ctx, time_ops(n, [&](size_t i) {
+             std::error_code ec;
+             (void)fs::status(d / cat("missing_", i), ec);
+         }), "lookup", "stat missing " + pr);
+    emit(ctx, time_ops(n, [&](size_t i) {
+             std::error_code ec;
+             File::open(d / cat("missing_", i), read, ec);
+         }), "lookup", "open missing " + pr);
+    emit(ctx, time_ops(n, [&](size_t) { plat::stat_path(deep / "leaf"); }), "lookup", "stat depth 16 " + pr);
+}
+
+FSB_BENCH(meta, xattr_ops, "extended attribute (xattr / alternate data stream) set, get, list and remove rates") {
+    const size_t n = std::min<size_t>(ctx.cfg.meta_files, 5000);
+    fs::path d = ctx.path("xattr");
+    fs::create_directories(d);
+    for (size_t i = 0; i < n; ++i) File::open(d / fname(i), write | create);
+    std::error_code ec;
+    plat::xattr_set(d / fname(0), "fsbprobe", "x", ec);
+    if (ec) ctx.unsupported(plat::xattr_backend() + ": " + ec.message());
+    const std::string value(64, 'v'), pr = cat("64B N=", n);
+    auto checked = [&](auto fn) {
+        return [&, fn](size_t i) {
+            std::error_code e;
+            fn(d / fname(i), e);
+            if (e) throw std::system_error(e);
+        };
+    };
+    emit(ctx, time_ops(n, checked([&](const fs::path& f, std::error_code& e) { plat::xattr_set(f, "fsbattr", value, e); })),
+         "xattr_ops", "set " + pr);
+    emit(ctx, time_ops(n, checked([&](const fs::path& f, std::error_code& e) { (void)plat::xattr_get(f, "fsbattr", e); })),
+         "xattr_ops", "get " + pr);
+    emit(ctx, time_ops(n, checked([&](const fs::path& f, std::error_code& e) { (void)plat::xattr_list(f, e); })),
+         "xattr_ops", "list " + pr);
+    emit(ctx, time_ops(n, checked([&](const fs::path& f, std::error_code& e) { plat::xattr_remove(f, "fsbattr", e); })),
+         "xattr_ops", "remove " + pr);
+}
+
+FSB_BENCH(meta, locks, "byte-range lock + unlock rate, uncontended and with 4 threads on disjoint ranges") {
+    const size_t n = ctx.cfg.meta_files * 10;
+    fs::path f = ctx.path("locks.bin");
+    { File::open(f, write | create); }
+    File h = File::open(f, read | write);
+    emit(ctx, time_ops(n, [&](size_t i) {
+             if (!h.try_lock(i % 1024 * 4096, 4096, true)) throw std::runtime_error("uncontended lock refused");
+             h.unlock(i % 1024 * 4096, 4096);
+         }), "locks", cat("1 thread N=", n));
+    const unsigned t = 4;
+    std::vector<File> hs;
+    for (unsigned i = 0; i < t; ++i) hs.push_back(File::open(f, read | write));
+    std::vector<LatencyRecorder> recs(t);
+    uint64_t ns = run_threads(t, [&](unsigned th) {
+        for (size_t i = 0; i < n / t; ++i) {
+            uint64_t off = (th * 1024 + i % 1024) * 4096, t0 = now_ns();
+            if (!hs[th].try_lock(off, 4096, true)) throw std::runtime_error("disjoint lock refused");
+            hs[th].unlock(off, 4096);
+            recs[th].add(now_ns() - t0);
+        }
+    });
+    for (unsigned i = 1; i < t; ++i) recs[0].merge(recs[i]);
+    BenchResult r;
+    r.seconds = static_cast<double>(ns) / 1e9;
+    r.ops = n / t * t;
+    r.has_latency = true;
+    r.lat = recs[0].summarize();
+    emit(ctx, r, "locks", cat(t, " threads disjoint N=", r.ops));
 }
 
 }  // namespace fsb

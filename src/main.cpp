@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <ctime>
 #include <iostream>
+#include <memory>
 #include <string>
 
 #ifdef _WIN32
@@ -24,6 +25,7 @@ using namespace fsb;
 static const char* kUsage = R"(fsbench - filesystem functional tests and performance benchmarks
 
 Usage: fsbench [command] [options]
+       fsbench report FILE[=LABEL] [FILE[=LABEL] ...] [report options]
 
 Commands:
   all        run functional tests, then benchmarks (default)
@@ -31,6 +33,9 @@ Commands:
   bench      run benchmarks only
   list       list all tests and benchmarks
   info       show system and filesystem information for the targets
+  report     merge saved results (--json reports or --log run logs) from one or
+             more invocations, recompute the statistics and write new reports.
+             FILE=LABEL renames that file's targets (e.g. run-a.json=before)
 
 Options:
   -t, --target DIR         directory on the filesystem under test (repeat to compare
@@ -50,25 +55,43 @@ Options:
       --io-modes LIST      buffered,direct                     (default: both)
       --files N            file count for metadata benchmarks
       --tree-files N       file count for tree copy/move/delete benchmarks
+      --rw-mix LIST        read shares (%) for the random read/write mix (e.g. 90,70,50)
       --seed N             RNG seed
-      --json FILE          write full results as JSON
-      --csv FILE           write benchmark results as CSV (+ FILE_tests.csv)
-      --md FILE            write a Markdown report
+
+Repetition and statistics:
+  -r, --repeat N           measured rounds of every benchmark (profile default 3-5);
+                           rounds run round-robin over all cases, then statistics
+                           (mean, 95% CI, CV, outliers, drift) are computed across them
+      --warmup N           unrecorded warm-up rounds before the measured ones
+      --cooldown TIME      pause before each benchmark case          (e.g. 2s)
+      --no-sync            don't flush the filesystem before each benchmark case
+
+Output:
+      --json FILE          full results as JSON: raw runs, statistics, histograms
+      --csv FILE           statistics as CSV (+ FILE_runs.csv, FILE_tests.csv,
+                           FILE_compare.csv)
+      --md FILE            Markdown report
+      --html FILE          self-contained HTML report with charts
+      --log FILE           append each run as a JSON line the moment it finishes
+      -o, --out-dir DIR    write all of the above into DIR with a timestamped name
       --keep               keep scratch files after the run
       --no-color           disable ANSI colors
   -v, --verbose            more output
   -h, --help               show this help
 
 Profiles:
-  quick     256M data, 2s runs, 1M blocks, threads 1,4, 2k files     (~1-2 min)
-  standard  1G data, 5s runs, 64K/1M blocks, threads 1,4,16, 10k files
-  full      4G data, 10s runs, 4K..8M blocks, threads 1..32, 50k files
+  quick     256M data, 2s runs, 1M blocks, threads 1,4, 2k files, 3 rounds
+  standard  1G data, 5s runs, 64K/1M blocks, threads 1,4,16, 10k files, 5 rounds
+  full      4G data, 10s runs, 4K..8M blocks, threads 1..32, 50k files,
+            1 warm-up + 5 rounds
 
 Examples:
   fsbench test -t /mnt/data
   fsbench bench -t /mnt/ext4 -t /mnt/xfs -t /mnt/btrfs --json cmp.json
   fsbench all -t D:\bench -a E:\bench --profile quick --md report.md
   fsbench bench -t /mnt/nvme -f "io/rand*" --threads 1,8,32 --duration 10s
+  fsbench bench -t /mnt/nvme -r 10 --warmup 1 -o results/
+  fsbench report monday.json=before friday.json=after --html diff.html
 )";
 
 static std::string now_iso() {
@@ -92,10 +115,27 @@ static std::vector<T> parse_list(const std::string& s, F conv) {
     return out;
 }
 
+static void write_outputs(Console& con, const Config& cfg, const RunSummary& sum) {
+    auto attempt = [&](const std::string& out, void (*fn)(const fs::path&, const RunSummary&)) {
+        if (out.empty()) return;
+        try {
+            fn(u8p(out), sum);
+            con.info("wrote " + out);
+        } catch (const std::exception& e) {
+            con.warn(e.what());
+        }
+    };
+    attempt(cfg.json_out, write_json);
+    attempt(cfg.csv_out, write_csv);
+    attempt(cfg.md_out, write_markdown);
+    attempt(cfg.html_out, write_html);
+}
+
 int main(int argc, char** argv) {
     plat::platform_init();
     Config cfg;
-    std::string command = "all";
+    std::string command = "all", out_dir;
+    std::vector<std::string> inputs;  // report command
     std::vector<std::string> args(argv + 1, argv + argc);
 
     try {
@@ -140,17 +180,45 @@ int main(int argc, char** argv) {
                     if (m != "buffered" && m != "direct") throw std::invalid_argument("io mode must be buffered or direct");
             } else if (a == "--files") cfg.meta_files = std::stoul(next());
             else if (a == "--tree-files") cfg.tree_files = std::stoul(next());
-            else if (a == "--seed") cfg.seed = std::stoull(next());
+            else if (a == "--rw-mix") {
+                cfg.read_pcts = parse_list<int>(next(), [](const std::string& s) { return std::stoi(s); });
+                for (int p : cfg.read_pcts)
+                    if (p < 0 || p > 100) throw std::invalid_argument("--rw-mix values must be 0..100");
+            } else if (a == "--seed") cfg.seed = std::stoull(next());
+            else if (a == "-r" || a == "--repeat") {
+                cfg.repeat = static_cast<unsigned>(std::stoul(next()));
+                if (cfg.repeat < 1) throw std::invalid_argument("--repeat must be at least 1");
+            } else if (a == "--warmup") cfg.warmup = static_cast<unsigned>(std::stoul(next()));
+            else if (a == "--cooldown") cfg.cooldown_s = parse_duration_s(next());
+            else if (a == "--no-sync") cfg.sync_between = false;
             else if (a == "--json") cfg.json_out = next();
             else if (a == "--csv") cfg.csv_out = next();
             else if (a == "--md") cfg.md_out = next();
+            else if (a == "--html") cfg.html_out = next();
+            else if (a == "--log") cfg.log_out = next();
+            else if (a == "-o" || a == "--out-dir") out_dir = next();
+            else if (command == "report" && a.rfind("-", 0) != 0) inputs.push_back(a);
             else if (a == "--keep") cfg.keep = true;
             else if (a == "--no-color") cfg.color = false;
             else if (a == "-v" || a == "--verbose") cfg.verbose = true;
             else throw std::invalid_argument("unknown option: " + a);
         }
-        if (command != "all" && command != "test" && command != "bench" && command != "list" && command != "info")
+        if (command != "all" && command != "test" && command != "bench" && command != "list" && command != "info" &&
+            command != "report")
             throw std::invalid_argument("unknown command: " + command);
+        if (command == "report" && inputs.empty()) throw std::invalid_argument("report needs at least one result file");
+        if (!out_dir.empty()) {
+            // One timestamped base name for every output format.
+            fs::create_directories(u8p(out_dir));
+            std::string stamp = now_iso();
+            std::replace(stamp.begin(), stamp.end(), ':', '-');
+            std::string base = path_str(u8p(out_dir) / ("fsbench-" + stamp));
+            if (cfg.json_out.empty()) cfg.json_out = base + ".json";
+            if (cfg.csv_out.empty()) cfg.csv_out = base + ".csv";
+            if (cfg.md_out.empty()) cfg.md_out = base + ".md";
+            if (cfg.html_out.empty()) cfg.html_out = base + ".html";
+            if (cfg.log_out.empty() && command != "report") cfg.log_out = base + "-runs.jsonl";
+        }
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n\nRun 'fsbench --help' for usage.\n";
         return 2;
@@ -169,9 +237,51 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (command == "report") {
+        RunSummary sum;
+        try {
+            for (auto& in : inputs) {
+                auto eq = in.find('=');
+                std::string file = eq == std::string::npos ? in : in.substr(0, eq);
+                std::string label = eq == std::string::npos ? "" : in.substr(eq + 1);
+                LoadInfo li = load_results(u8p(file), label, sum);
+                con.info("read " + file + (label.empty() ? "" : " as " + label) +
+                         (li.duplicates ? cat(" (skipped ", li.duplicates, " runs already loaded from another file)") : std::string()));
+                if (!li.mismatch.empty()) {
+                    std::string what = li.mismatch.substr(1, li.mismatch.size() - 2);
+                    if (label.empty())
+                        con.warn(file + " was run with different settings (" + what +
+                                 "); its runs are pooled with the same-named cases of earlier files. Give it a =LABEL to compare instead.");
+                    else
+                        con.warn(file + " was run with different settings (" + what +
+                                 "); differences against other files reflect those settings as well as the filesystem.");
+                }
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "error: " << e.what() << "\n";
+            return 2;
+        }
+        filter_results(cfg, sum);
+        analyze(sum);
+        print_summary(con, sum);
+        write_outputs(con, cfg, sum);
+        return 0;
+    }
+
     if (cfg.targets.empty()) cfg.targets.push_back(fs::current_path());
 
+    std::unique_ptr<RunLog> log;
+    if (!cfg.log_out.empty() && command != "info") {
+        try {
+            log = std::make_unique<RunLog>(u8p(cfg.log_out));
+        } catch (const std::exception& e) {
+            std::cerr << "error: " << e.what() << "\n";
+            return 2;
+        }
+    }
+
     RunSummary sum;
+    sum.cfg = cfg;
     sum.started_at = now_iso();
     sum.sys = plat::system_info();
     Timer total;
@@ -237,8 +347,9 @@ int main(int argc, char** argv) {
                 con.info(cat("note: data size (", fmt_bytes(static_cast<double>(bcfg.file_size)),
                              ") is smaller than RAM; buffered reads may partly hit the page cache "
                              "(the suite drops caches where the OS allows; 'direct' mode bypasses it)"));
+            if (bcfg.file_size < sum.cfg.file_size) sum.cfg.file_size = bcfg.file_size;
             con.section("Benchmarks on " + ti.fs.type + " (" + path_str(ti.path) + ")");
-            run_benches(bcfg, sum, ti, work, alt_work, con);
+            run_benches(bcfg, sum, ti, work, alt_work, con, log.get());
         }
         if (!cfg.keep) {
             try {
@@ -256,15 +367,10 @@ int main(int argc, char** argv) {
     }
 
     sum.total_seconds = total.elapsed_s();
+    analyze(sum);
     if (command != "info") print_summary(con, sum);
-
-    try {
-        if (!cfg.json_out.empty()) write_json(u8p(cfg.json_out), sum), con.info("wrote " + cfg.json_out);
-        if (!cfg.csv_out.empty()) write_csv(u8p(cfg.csv_out), sum), con.info("wrote " + cfg.csv_out);
-        if (!cfg.md_out.empty()) write_markdown(u8p(cfg.md_out), sum), con.info("wrote " + cfg.md_out);
-    } catch (const std::exception& e) {
-        con.warn(e.what());
-    }
+    write_outputs(con, cfg, sum);
+    if (log) con.info("run log: " + cfg.log_out);
 
     bool failed = std::any_of(sum.tests.begin(), sum.tests.end(), [](auto& r) { return r.status == Status::Fail; }) ||
                   std::any_of(sum.benches.begin(), sum.benches.end(), [](auto& b) { return b.failed; });

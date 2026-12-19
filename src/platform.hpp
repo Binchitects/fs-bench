@@ -231,6 +231,21 @@ struct SystemInfo {
 SystemInfo system_info();
 bool is_privileged();
 size_t page_size();
+// False on Windows when ordinary (non-\\?\) paths are capped at MAX_PATH
+// (LongPathsEnabled registry value and/or the longPathAware manifest entry missing).
+bool long_paths_enabled();
+
+// Cumulative CPU time, sampled before and after a stretch of work to see how much CPU the
+// rest of the system used meanwhile (a common source of benchmark noise).
+struct CpuTimes {
+    double busy_s = 0;   // all CPUs, non-idle
+    double total_s = 0;  // all CPUs, busy + idle
+    double self_s = 0;   // this process, user + kernel
+    bool valid = false;
+};
+CpuTimes cpu_times();
+// Share of the machine's CPU capacity used by other processes between two samples (-1 if unknown).
+double background_cpu(const CpuTimes& a, const CpuTimes& b);
 size_t direct_io_alignment(const fs::path& p);
 
 // Portable classification of errno / Win32 error codes.

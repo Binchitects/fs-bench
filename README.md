@@ -4,9 +4,10 @@ A single native C++20 binary for **Linux and Windows** that
 
 1. **verifies filesystem behaviour**: 91 functional tests covering I/O semantics, metadata, directories, names, copy / move / rename / delete, links, advanced features and concurrency;
 2. **builds a feature matrix** showing what the filesystem supports (sparse files, reflinks, xattrs/ADS, case sensitivity, timestamp resolution, …);
-3. **benchmarks performance**: sequential and random I/O, thread scaling, sync latency, metadata rates, small files, and copy/move/delete of files and trees;
-4. **compares filesystems side by side**: pass several `--target`s and get one comparison table;
-5. writes **JSON, CSV and Markdown** reports.
+3. **benchmarks performance**: sequential and random I/O, access skew, read/write mixes, fsync cost, compressible data, fragmentation, sync latency, metadata rates, directory scaling, file-size sweeps, copy/move/delete, and application workloads (file server, web server, mail server, OLTP database);
+4. **repeats every benchmark** in round-robin rounds and reports **statistics across runs**: mean, 95% confidence interval, CV, outliers, drift, pooled latency percentiles;
+5. **compares filesystems side by side** with a significance test (Welch's t-test) for every case;
+6. writes **HTML (with charts), JSON, CSV and Markdown** reports, plus a crash-safe run log, and can **merge results from several runs** later.
 
 ## Build
 
@@ -54,10 +55,17 @@ Key options (`fsbench --help` lists all of them):
 |---|---|
 | `-t, --target DIR` | directory on the filesystem under test; repeat to compare filesystems |
 | `-a, --alt-target DIR` | directory on a **different** filesystem; enables the cross-device move/copy tests and benchmarks |
-| `-p, --profile` | `quick` (≈1–2 min) · `standard` (default) · `full` |
+| `-p, --profile` | `quick` (≈8 min for `all` on an NVMe SSD) · `standard` (default, 5 rounds: can take an hour or more; lower with `-r`) · `full` |
 | `-f, --filter` / `-x, --exclude` | comma-separated patterns on `category/name`, e.g. `io/*,copy` |
-| `--file-size`, `--duration`, `--block-sizes`, `--rand-block-sizes`, `--threads`, `--io-modes`, `--files`, `--tree-files` | override the profile |
-| `--json FILE`, `--csv FILE`, `--md FILE` | reports (`--csv` also writes `FILE_tests.csv`) |
+| `--file-size`, `--duration`, `--block-sizes`, `--rand-block-sizes`, `--threads`, `--io-modes`, `--rw-mix`, `--files`, `--tree-files` | override the profile |
+| `-r, --repeat N` | measured rounds of every benchmark (statistics are computed across them) |
+| `--warmup N` | unrecorded warm-up rounds first |
+| `--cooldown TIME` | pause before each benchmark case (lets SSD caches and write-back settle) |
+| `--no-sync` | don't flush the filesystem before each benchmark case |
+| `--html FILE` | self-contained HTML report with charts (works offline) |
+| `--json FILE`, `--csv FILE`, `--md FILE` | reports; `--csv` also writes `FILE_runs.csv`, `FILE_tests.csv` and, with several targets, `FILE_compare.csv` |
+| `--log FILE` | append every run as one JSON line the moment it finishes |
+| `-o, --out-dir DIR` | write all of the above into `DIR` with a timestamped name |
 | `--keep` | keep the scratch files |
 
 Examples:
@@ -73,17 +81,23 @@ fsbench all -t C:\fsb -t D:\fsb -a E:\fsb --profile quick --md report.md
 
 # Only random I/O, deeper queue via threads, 10 s per point
 fsbench bench -t /mnt/nvme -f "io/rand*" --threads 1,8,32 --duration 10s
+
+# 10 measured rounds after a warm-up, everything written to results/
+fsbench bench -t /mnt/nvme -r 10 --warmup 1 --cooldown 2s -o results/
+
+# Merge runs captured at different times (or on different machines) into one statistical report
+fsbench report results/monday.json=before results/friday.json=after --html before-after.html
 ```
 
 All work happens in a fresh `fsbench-<pid>-<time>` directory under each target, which is removed at the end unless you pass `--keep`. The exit code is `0` when everything passes, `1` if any test fails or any benchmark errors, and `2` for usage errors.
 
 ### Profiles
 
-| | data size | run time | seq block sizes | rand block sizes | threads | metadata files | tree files |
-|---|---|---|---|---|---|---|---|
-| quick | 256 MiB | 2 s | 1M | 4K | 1, 4 | 2 000 | 1 000 |
-| standard | 1 GiB | 5 s | 64K, 1M | 4K | 1, 4, 16 | 10 000 | 5 000 |
-| full | 4 GiB | 10 s | 4K, 64K, 1M, 8M | 4K, 64K | 1 … 32 | 50 000 | 20 000 |
+| | data size | run time | seq block sizes | rand block sizes | threads | read shares | metadata files | tree files | rounds |
+|---|---|---|---|---|---|---|---|---|---|
+| quick | 256 MiB | 2 s | 1M | 4K | 1, 4 | 70% | 2 000 | 1 000 | 3 |
+| standard | 1 GiB | 5 s | 64K, 1M | 4K | 1, 4, 16 | 90/70/50% | 10 000 | 5 000 | 5 |
+| full | 4 GiB | 10 s | 4K, 64K, 1M, 8M | 4K, 64K | 1 … 32 | 90 … 10% | 50 000 | 20 000 | 1 warm-up + 5 |
 
 The data size shrinks automatically if the target lacks free space (about 3× the data size is needed).
 
@@ -108,26 +122,68 @@ Each test reports **PASS**, **FAIL**, **N/A** (the filesystem or OS doesn't offe
 |---|---|---|
 | `io` | `seq_write`, `seq_overwrite`, `seq_read`, `seq_read_cached` | single-stream throughput per block size and I/O mode; writes include the final fsync |
 | | `seq_write_mt`, `seq_read_mt` | aggregate throughput with N parallel streams |
-| | `rand_read`, `rand_write`, `rand_mixed` | IOPS and latency percentiles per block size × threads × mode (70/30 mix for `rand_mixed`) |
+| | `rand_read`, `rand_write` | IOPS and latency percentiles per block size × threads × mode |
+| | `rand_mix` | random read/write mix, sweeping the read share (`--rw-mix`, e.g. 90/10, 70/30, 50/50) |
+| | `rand_read_skew` | skewed access: Zipf (θ = 0.99) and hotspot (90% of I/O on 10% of the file) |
+| | `read_order` | cold reads forward, backward and stride-2 (read-ahead effectiveness) |
+| | `write_fsync_every` | sequential writes with an fsync every 64K / 1M / 16M / only at the end |
+| | `data_pattern` | writes of zeros, 2:1 compressible and incompressible data (compression, zero detection) and the space they allocate |
+| | `fragmented_read` | cold read of a contiguously written file vs. one grown by interleaved appends |
 | | `mmap_read` | page-fault-driven read throughput |
 | `latency` | `sync_write` | durable 4 KiB writes: append+fsync, append+fdatasync, overwrite+fdatasync, O_DSYNC, direct+O_DSYNC (the database WAL pattern) |
 | `meta` | `file_ops` | create, stat, open/close, readdir, set_times, rename, cross-dir rename and delete rates for N files |
 | | `small_files` | 4 KiB create+write, read, create+write+fsync, delete |
+| | `file_size_sweep` | create+write, read and delete of many files at 1K, 4K, 16K, 64K and 256K |
+| | `dir_scaling` | create / stat / delete in directories already holding 100 … N entries |
+| | `lookup` | stat of existing and missing names, open of missing names, stat 16 levels deep |
+| | `xattr_ops` | xattr (Linux) / alternate data stream (Windows) set, get, list, remove |
+| | `locks` | byte-range lock + unlock, uncontended and 4 threads on disjoint ranges |
 | | `mkdir_rmdir`, `links`, `parallel_create`, `tree_walk` | directory ops, hard/symlink creation, shared-dir vs per-thread-dir contention, deep tree traversal |
 | `ops` | `copy_file` | one large file copied with every method incl. reflink (cold source, destination fsync included) |
 | | `copy_tree` | mixed-size tree via `std::filesystem::copy` vs N-thread kernel copy |
-| | `delete_tree`, `delete_large` | `remove_all` rate; unlink/truncate time of a large allocated file |
+| | `copy_sizes` | kernel copy of many files at 4K, 64K, 1M and 16M (files/s and MB/s) |
+| | `delete_tree`, `delete_large`, `delete_sizes` | `remove_all` rate; unlink/truncate time of a large file; delete rate by file size |
 | | `atomic_save` | write-temp + fsync + rename + directory fsync (crash-safe save) |
 | | `cross_device` | copy/move of a large file and a tree to `--alt-target` |
+| `scenario` | `fileserver` | create+write, append, whole-file read, delete and stat over files averaging 128K (after filebench's *fileserver*) |
+| | `webserver` | ten whole-file reads of 16K files per append to a shared log (*webserver*) |
+| | `varmail` | delete, create+append+fsync, append+fsync, read (*varmail*, a mail server) |
+| | `oltp` | random 8K page reads/writes (70/30) plus a WAL writer doing 4K append + fdatasync |
 
-Every throughput and IOPS result also records latency (avg, p50, p90, p99, p99.9, max) per operation. Write data is incompressible and each block is unique, so compression and dedup don't inflate the numbers.
+Every throughput and IOPS result also records latency (avg, p50, p90, p99, p99.9, p99.99, max) per operation and a rate timeline (100 ms intervals). Write data is incompressible and each block is unique unless a benchmark varies the data on purpose, so compression and dedup don't inflate the numbers. Scenarios report one row per operation type plus an "all ops" row.
+
+## Repetition and statistics
+
+A single benchmark run can be thrown off by write-back, SSD caches, CPU frequency changes or other processes. fsbench therefore runs every benchmark several times (`--repeat`, default 3–5 depending on profile) and reports the spread:
+
+- **Round-robin rounds.** Round 1 runs every selected case, then round 2 runs them all again, and so on. Slow drift then spreads across all cases instead of biasing whichever ran last. Optional warm-up rounds (`--warmup`) are run and shown but not recorded. The filesystem is flushed (syncfs) before each case, and `--cooldown` adds a pause.
+- **Per case:** n, mean, median, standard deviation, **CV** (run-to-run noise), min/max, quartiles, MAD, a **95% confidence interval** of the mean (Student's t), outliers (Tukey's 1.5 × IQR fences, flagged but never dropped) and **trend**, the Spearman correlation of the value with the round number. A |trend| of 0.9 or more over 5+ rounds is reported as drift (throttling, a filling SLC cache, background work).
+- **Stability label:** stable (CV ≤ 2%), ok (≤ 5%), noisy (≤ 10%), unstable.
+- **Latency:** every run keeps a mergeable log-linear histogram (≤ 6.25% bucket width), so percentiles are pooled over all operations of all rounds rather than averaged. The run-to-run CV of the p99 is reported too.
+- **Comparison:** with several targets, each case is compared with the first target using Welch's t-test. The report gives the difference, its 95% CI, the p-value and a verdict (better / worse / not significant / fewer than 3 runs), and points out that about one in twenty "significant" results is expected by chance when there are many rows.
+- **Background load:** CPU used by other processes is measured in every round and reported, so a noisy result can be traced to a busy machine.
+- **Round effect:** every run is divided by its case's median and the ratios are pooled per round. A round that is typically 10% or more faster or slower than usual is flagged. This catches changing conditions (an SSD's write cache filling up, garbage collection on a nearly full drive, thermal throttling) even with only 3 rounds, when no single case can show a trend. Example: in one 3-round quick run on a busy machine, round 3 was the slowest in 102 of 139 cases and typically 17% slower; the same write cases run alone were steady across rounds.
+
+### Reports and logs
+
+| Output | Contents |
+|---|---|
+| console | each run as it finishes (tagged with its round), then a statistics or comparison table and a stability overview |
+| `--html` | single self-contained page: summary tiles, per-case rows with run dots, CI band and sparkline; click a row for value-per-round, rate-over-time, latency-histogram and tail-percentile charts plus all statistics |
+| `--json` | everything: config, system, targets, tests, features, **every raw run** (with histogram and timeline), aggregates, comparisons, round info |
+| `--csv` | one row per case with all statistics; `_runs.csv` one row per run; `_compare.csv`; `_tests.csv` |
+| `--md` | statistics tables per category, comparison table, methodology notes |
+| `--log` | JSON lines, appended and flushed per run, so an interrupted run still leaves its data |
+
+`fsbench report FILE...` reads JSON reports and run logs from any number of invocations, merges their runs (rounds are renumbered), recomputes the statistics and writes any of the reports above. Use it to collect more samples over time (run once a day, after a reboot, at different fill levels), to recover a crashed run from its `--log`, or to compare machines and configurations: `FILE=LABEL` renames that file's targets, e.g. `fsbench report a.json=noatime b.json=relatime --html cmp.html`. Without labels, runs of the same target and case are pooled; a run that appears in two files (a report and its own run log) is counted once, and a warning is printed when files were made with a different data size, run time or file count. `--filter` / `--exclude` work here too.
 
 ### Reading the numbers
 
 - **Buffered vs direct**: `--io-modes buffered,direct` (the default) runs both. *Direct* (`O_DIRECT` / `FILE_FLAG_NO_BUFFERING`) bypasses the page cache and shows what the filesystem and device actually deliver. *Buffered* is what normal applications see.
 - **Cache**: before cold buffered reads, the suite evicts the file from the page cache (`posix_fadvise(DONTNEED)` on Linux; on Windows it opens a non-cached handle, which purges cached data for most files). Random buffered reads warm the cache as they run, and the result is labelled accordingly. Use a data size larger than RAM, or direct mode, for device-bound numbers.
 - **Durability**: writes include a final fsync in their timing, so buffered results aren't just memory copies.
-- Run benchmarks on an otherwise idle system and repeat runs to judge variance.
+- Run benchmarks on an otherwise idle system. The report shows how much CPU other processes used; above about 10% expect noisy numbers.
+- A wide confidence interval or a high CV means the difference between two numbers may not be real. Add rounds (`-r 10`) or quiet the system before drawing conclusions, and rely on the comparison verdict rather than eyeballing means.
 
 ## Platform notes
 
@@ -154,8 +210,12 @@ src/
   platform_linux.cpp  Linux implementation
   platform_windows.cpp Windows implementation
   platform_common.cpp portable helpers + error classification
-  framework.*         registry, runner, contexts, CHECK macros
-  report.*            console output, JSON / CSV / Markdown writers
+  framework.*         registry, round-robin runner, contexts, CHECK macros, run aggregation
+  stats.*             descriptive statistics, Student t, Welch test, Spearman trend
+  report.*            console output, JSON / CSV / Markdown writers, run log
+  report_html.cpp     self-contained HTML report (embedded JSON + SVG charts)
+  report_load.cpp     reading saved reports / logs for `fsbench report`
+  json.*              minimal JSON reader
   main.cpp            CLI
   tests/*.cpp         functional tests (FSB_TEST)
   bench/*.cpp         benchmarks (FSB_BENCH)
@@ -173,11 +233,13 @@ FSB_TEST(io, my_case, "one-line description") {
 }
 
 FSB_BENCH(io, my_bench, "description") {
-    BenchResult r; /* fill seconds, bytes, ops, lat */ 
-    r.category = "io"; r.name = "my_bench"; r.params = "bs=4K";
+    BenchResult r = bu::time_ops(1000, [&](size_t i) { /* one operation */ });  // or bu::run_io(spec)
+    r.category = "io"; r.name = "my_bench"; r.params = "bs=4K";  // params must not change between rounds
     ctx.report(r);
 }
 ```
+
+The runner calls a benchmark once per round. Results are grouped across rounds by category, name and params, so keep `params` free of values that change from run to run.
 
 Drop the file in `src/tests/` or `src/bench/`. Both build scripts pick it up automatically.
 ## License

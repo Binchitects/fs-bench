@@ -153,7 +153,18 @@ FSB_TEST(ops, rename_dir_edge_cases, "invalid directory renames fail and leave e
     // File over a directory and directory over a file.
     write_file(ctx.path("file"), "file");
     CHECK_THROWS(plat::rename_replace(ctx.path("file"), ctx.path("full")));
+#ifdef _WIN32
+    // NTFS with FILE_RENAME_FLAG_POSIX_SEMANTICS lets a directory replace a file; POSIX forbids it.
+    auto dir_over_file = capture_error([&] { plat::rename_replace(ctx.path("full"), ctx.path("file")); });
+    ctx.feature("Rename dir over file", dir_over_file ? "refused" : "replaces the file");
+    if (!dir_over_file) {
+        CHECK(fs::exists(ctx.path("file/x")));
+        plat::rename_replace(ctx.path("file"), ctx.path("full"));
+        write_file(ctx.path("file"), "file");
+    }
+#else
     CHECK_THROWS(plat::rename_replace(ctx.path("full"), ctx.path("file")));
+#endif
     CHECK(read_file(ctx.path("file")) == "file");
     // Directory over an empty directory: allowed by POSIX, refused by Win32.
     fs::create_directory(ctx.path("empty"));

@@ -15,6 +15,7 @@
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/sendfile.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -690,6 +691,28 @@ SystemInfo system_info() {
 bool is_privileged() { return ::geteuid() == 0; }
 
 size_t page_size() { return static_cast<size_t>(::sysconf(_SC_PAGESIZE)); }
+
+bool long_paths_enabled() { return true; }
+
+CpuTimes cpu_times() {
+    CpuTimes c;
+    std::ifstream f("/proc/stat");
+    std::string cpu;
+    double v[8] = {};
+    if (!(f >> cpu) || cpu != "cpu") return c;
+    for (double& x : v) f >> x;  // user nice system idle iowait irq softirq steal
+    const double tick = static_cast<double>(::sysconf(_SC_CLK_TCK));
+    double total = 0;
+    for (double x : v) total += x;
+    c.total_s = total / tick;
+    c.busy_s = (total - v[3] - v[4]) / tick;
+    struct rusage ru{};
+    ::getrusage(RUSAGE_SELF, &ru);
+    c.self_s = static_cast<double>(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) +
+               static_cast<double>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6;
+    c.valid = true;
+    return c;
+}
 
 size_t direct_io_alignment(const fs::path& p) {
     size_t align = 4096;

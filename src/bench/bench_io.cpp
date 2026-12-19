@@ -26,8 +26,7 @@ FSB_BENCH(io, seq_write, "sequential write of the data size (single stream, fina
         for (size_t bs : ctx.cfg.block_sizes) {
             fs::path f = ctx.path("seq_write.bin");
             { File::open(f, write | create | truncate); }
-            IoSpec s;
-            s.pattern = Pattern::SeqWrite;
+            IoSpec s = spec(ctx, Pattern::SeqWrite);
             s.files = {f};
             s.bs = bs;
             s.span = span_for(ctx, bs);
@@ -40,8 +39,7 @@ FSB_BENCH(io, seq_write, "sequential write of the data size (single stream, fina
 FSB_BENCH(io, seq_overwrite, "sequential rewrite of an existing, fully allocated file (no allocation cost)") {
     fs::path f = ctx.shared_data_file(ctx.cfg.file_size, "rw");
     for (bool direct : io_modes(ctx)) {
-        IoSpec s;
-        s.pattern = Pattern::SeqWrite;
+        IoSpec s = spec(ctx, Pattern::SeqWrite);
         s.files = {f};
         s.bs = 1 << 20;
         s.span = span_for(ctx, s.bs);
@@ -54,8 +52,7 @@ FSB_BENCH(io, seq_read, "sequential read of the data file with cold cache") {
     fs::path f = ctx.shared_data_file(ctx.cfg.file_size);
     for (bool direct : io_modes(ctx))
         for (size_t bs : ctx.cfg.block_sizes) {
-            IoSpec s;
-            s.pattern = Pattern::SeqRead;
+            IoSpec s = spec(ctx, Pattern::SeqRead);
             s.files = {f};
             s.bs = bs;
             s.span = span_for(ctx, bs);
@@ -68,8 +65,7 @@ FSB_BENCH(io, seq_read, "sequential read of the data file with cold cache") {
 
 FSB_BENCH(io, seq_read_cached, "sequential read served from the page cache (filesystem CPU overhead)") {
     fs::path f = ctx.shared_data_file(ctx.cfg.file_size);
-    IoSpec s;
-    s.pattern = Pattern::SeqRead;
+    IoSpec s = spec(ctx, Pattern::SeqRead);
     s.files = {f};
     s.bs = 1 << 20;
     s.span = std::min<uint64_t>(span_for(ctx, s.bs), ctx.sys.ram_bytes / 4);
@@ -84,8 +80,7 @@ FSB_BENCH(io, seq_write_mt, "parallel sequential writers, one file each (aggrega
     for (bool direct : io_modes(ctx))
         for (unsigned t : ctx.cfg.threads) {
             if (t < 2) continue;
-            IoSpec s;
-            s.pattern = Pattern::SeqWrite;
+            IoSpec s = spec(ctx, Pattern::SeqWrite);
             s.threads = t;
             s.bs = 1 << 20;
             s.span = std::max<uint64_t>(ctx.cfg.file_size / t / s.bs, 1) * s.bs;
@@ -104,8 +99,7 @@ FSB_BENCH(io, seq_read_mt, "parallel sequential readers over disjoint regions of
     for (bool direct : io_modes(ctx))
         for (unsigned t : ctx.cfg.threads) {
             if (t < 2) continue;
-            IoSpec s;
-            s.pattern = Pattern::SeqRead;
+            IoSpec s = spec(ctx, Pattern::SeqRead);
             s.files = {f};
             s.threads = t;
             s.bs = 1 << 20;
@@ -120,8 +114,7 @@ FSB_BENCH(io, rand_read, "random reads, scaling block size and thread count (IOP
     for (bool direct : io_modes(ctx))
         for (size_t bs : ctx.cfg.rand_block_sizes)
             for (unsigned t : ctx.cfg.threads) {
-                IoSpec s;
-                s.pattern = Pattern::RandRead;
+                IoSpec s = spec(ctx, Pattern::RandRead);
                 s.files = {f};
                 s.threads = t;
                 s.bs = bs;
@@ -139,8 +132,7 @@ FSB_BENCH(io, rand_write, "random overwrites of an allocated file (final fsync i
     for (bool direct : io_modes(ctx))
         for (size_t bs : ctx.cfg.rand_block_sizes)
             for (unsigned t : ctx.cfg.threads) {
-                IoSpec s;
-                s.pattern = Pattern::RandWrite;
+                IoSpec s = spec(ctx, Pattern::RandWrite);
                 s.files = {f};
                 s.threads = t;
                 s.bs = bs;
@@ -151,20 +143,116 @@ FSB_BENCH(io, rand_write, "random overwrites of an allocated file (final fsync i
             }
 }
 
-FSB_BENCH(io, rand_mixed, "random 70% read / 30% write mix (OLTP-like)") {
+FSB_BENCH(io, rand_mix, "random read/write mix, sweeping the read share (OLTP-like)") {
     fs::path f = ctx.shared_data_file(ctx.cfg.file_size, "rw");
+    const unsigned t = max_threads(ctx);
     for (bool direct : io_modes(ctx))
-        for (unsigned t : ctx.cfg.threads) {
-            IoSpec s;
-            s.pattern = Pattern::Mixed;
+        for (int pct : ctx.cfg.read_pcts) {
+            IoSpec s = spec(ctx, Pattern::Mixed);
             s.files = {f};
             s.threads = t;
             s.bs = ctx.cfg.rand_block_sizes.front();
             s.span = span_for(ctx, s.bs);
             s.direct = direct;
             s.duration_s = ctx.cfg.duration_s;
-            s.read_pct = 70;
-            emit(ctx, run_io(s), "rand_mixed", p(s.bs, direct, t) + " r/w=70/30");
+            s.read_pct = pct;
+            emit(ctx, run_io(s), "rand_mix", cat(p(s.bs, direct, t), " r/w=", pct, "/", 100 - pct));
+        }
+}
+
+FSB_BENCH(io, rand_read_skew, "random reads with skewed access: Zipf 0.99 and 90% of I/O on 10% of the file") {
+    fs::path f = ctx.shared_data_file(ctx.cfg.file_size);
+    const unsigned t = max_threads(ctx);
+    for (bool direct : io_modes(ctx))
+        for (Dist d : {Dist::Zipf, Dist::Hotspot}) {
+            IoSpec s = spec(ctx, Pattern::RandRead);
+            s.files = {f};
+            s.threads = t;
+            s.bs = ctx.cfg.rand_block_sizes.front();
+            s.span = span_for(ctx, s.bs);
+            s.direct = direct;
+            s.duration_s = ctx.cfg.duration_s;
+            s.dist = d;
+            auto r = run_io(s);
+            if (!direct) r.note = "cache dropped before run; hot blocks get cached";
+            emit(ctx, r, "rand_read_skew", cat(p(s.bs, direct, t), " ", dist_name(s)));
+        }
+}
+
+FSB_BENCH(io, read_order, "cold buffered reads forward, backward and stride-2 (read-ahead effectiveness)") {
+    fs::path f = ctx.shared_data_file(ctx.cfg.file_size);
+    for (auto [pat, name] : {std::pair{Pattern::SeqRead, "forward"}, std::pair{Pattern::RevRead, "backward"},
+                             std::pair{Pattern::StrideRead, "stride-2"}}) {
+        IoSpec s = spec(ctx, pat);
+        s.files = {f};
+        s.bs = 64 << 10;
+        s.span = span_for(ctx, s.bs);
+        emit(ctx, run_io(s), "read_order", cat("bs=64K buffered ", name));
+    }
+}
+
+FSB_BENCH(io, write_fsync_every, "sequential buffered writes with an fsync every N bytes (durability cost)") {
+    const uint64_t size = std::min<uint64_t>(ctx.cfg.file_size, 64ull << 20);
+    for (uint64_t every : {0ull, 16ull << 20, 1ull << 20, 64ull << 10}) {
+        fs::path f = ctx.path("fsync_every.bin");
+        { File::open(f, write | create | truncate); }
+        IoSpec s = spec(ctx, Pattern::SeqWrite);
+        s.files = {f};
+        s.bs = std::min<uint64_t>(64 << 10, every ? every : 64 << 10);
+        s.span = size;
+        s.fsync_every = every;
+        emit(ctx, run_io(s), "write_fsync_every",
+             cat(size_name(size), " bs=64K ", every ? "fsync every " + size_name(every) : std::string("fsync at end")));
+        fs::remove(f);
+    }
+}
+
+FSB_BENCH(io, data_pattern, "sequential write of zeros, 2:1 compressible and incompressible data (compression / zero detection)") {
+    for (DataKind d : {DataKind::Random, DataKind::Compressible, DataKind::Zeros}) {
+        fs::path f = ctx.path("pattern.bin");
+        { File::open(f, write | create | truncate); }
+        IoSpec s = spec(ctx, Pattern::SeqWrite);
+        s.files = {f};
+        s.bs = 1 << 20;
+        s.span = span_for(ctx, s.bs);
+        s.data = d;
+        auto r = run_io(s);
+        auto st = plat::stat_path(f);
+        r.note = cat("allocated ", fmt_bytes(static_cast<double>(st.allocated)), " of ", fmt_bytes(static_cast<double>(st.size)));
+        emit(ctx, r, "data_pattern", cat("bs=1M buffered ", data_name(d)));
+        fs::remove(f);
+    }
+}
+
+FSB_BENCH(io, fragmented_read, "cold read of a file written contiguously vs. one written by interleaved appends") {
+    // Four files grow together in 64 KiB appends with a flush every 256 KiB per file, so the
+    // allocator has to interleave their extents; a fifth file is written in one go.
+    const uint64_t size = std::min<uint64_t>(ctx.cfg.file_size, 64ull << 20) / (256 << 10) * (256 << 10);
+    const size_t chunk = 64 << 10;
+    fs::path contiguous = ctx.path("contiguous.bin");
+    fill_file(contiguous, size, 11);
+    std::vector<fs::path> parts;
+    std::vector<File> fh;
+    for (int i = 0; i < 4; ++i) {
+        parts.push_back(ctx.path(cat("interleaved_", i, ".bin")));
+        fh.push_back(File::open(parts.back(), write | create | truncate));
+    }
+    AlignedBuffer buf(chunk);
+    ctx.rng.fill(buf.data(), chunk);
+    for (uint64_t off = 0; off < size; off += chunk)
+        for (auto& h : fh) {
+            h.pwrite(buf.data(), chunk, off);
+            if ((off + chunk) % (256 << 10) == 0) h.datasync();
+        }
+    for (auto& h : fh) h.close();
+    for (bool direct : io_modes(ctx))
+        for (auto [file, name] : {std::pair{contiguous, "contiguous"}, std::pair{parts[0], "interleaved x4"}}) {
+            IoSpec s = spec(ctx, Pattern::SeqRead);
+            s.files = {file};
+            s.bs = 1 << 20;
+            s.span = size;
+            s.direct = direct;
+            emit(ctx, run_io(s), "fragmented_read", cat(size_name(size), " bs=1M ", mode_name(direct), " ", name));
         }
 }
 

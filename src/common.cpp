@@ -243,6 +243,86 @@ LatencySummary LatencyRecorder::summarize() {
     s.p90_ns = pct(0.90);
     s.p99_ns = pct(0.99);
     s.p999_ns = pct(0.999);
+    s.p9999_ns = pct(0.9999);
+    for (size_t i = 0; i < samples_.size();) {  // samples are sorted: add runs of equal buckets at once
+        size_t b = LatencyHistogram::bucket_of(samples_[i]), j = i;
+        while (j < samples_.size() && LatencyHistogram::bucket_of(samples_[j]) == b) ++j;
+        s.hist.add(samples_[i], j - i);
+        i = j;
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------- histogram
+
+size_t LatencyHistogram::bucket_of(uint64_t ns) {
+    if (ns < 16) return static_cast<size_t>(ns);
+    int e = 63;
+    while (!(ns >> e)) --e;  // e >= 4
+    return static_cast<size_t>((e - 3) * 16) + static_cast<size_t>((ns >> (e - 4)) - 16);
+}
+
+uint64_t LatencyHistogram::bucket_lower(size_t i) {
+    if (i < 16) return i;
+    size_t g = i / 16, sub = i % 16;
+    if (g >= 61) return UINT64_MAX;
+    return static_cast<uint64_t>(16 + sub) << (g - 1);
+}
+
+void LatencyHistogram::add(uint64_t ns, uint64_t n) {
+    size_t b = bucket_of(ns);
+    if (b >= counts_.size()) counts_.resize(b + 1, 0);
+    counts_[b] += n;
+    total_ += n;
+}
+
+void LatencyHistogram::merge(const LatencyHistogram& o) {
+    if (o.counts_.size() > counts_.size()) counts_.resize(o.counts_.size(), 0);
+    for (size_t i = 0; i < o.counts_.size(); ++i) counts_[i] += o.counts_[i];
+    total_ += o.total_;
+}
+
+double LatencyHistogram::percentile(double q) const {
+    if (!total_) return 0;
+    double rank = std::max(1.0, std::ceil(q * static_cast<double>(total_)));
+    uint64_t cum = 0;
+    for (size_t i = 0; i < counts_.size(); ++i) {
+        if (!counts_[i]) continue;
+        if (static_cast<double>(cum + counts_[i]) >= rank) {
+            double lo = static_cast<double>(bucket_lower(i)), hi = static_cast<double>(bucket_upper(i));
+            if (i < 16) return lo;  // exact buckets
+            return lo + (hi - lo) * (rank - static_cast<double>(cum)) / static_cast<double>(counts_[i]);
+        }
+        cum += counts_[i];
+    }
+    return static_cast<double>(bucket_lower(counts_.size() - 1));
+}
+
+LatencySummary pool_latency(const std::vector<const LatencySummary*>& parts) {
+    LatencySummary s;
+    long double sum = 0, sumsq = 0;
+    bool first = true;
+    for (const auto* p : parts) {
+        if (!p || !p->count) continue;
+        const long double n = static_cast<long double>(p->count);
+        sum += n * p->mean_ns;
+        sumsq += n * (static_cast<long double>(p->stddev_ns) * p->stddev_ns + static_cast<long double>(p->mean_ns) * p->mean_ns);
+        s.min_ns = first ? p->min_ns : std::min(s.min_ns, p->min_ns);
+        s.max_ns = first ? p->max_ns : std::max(s.max_ns, p->max_ns);
+        first = false;
+        s.count += p->count;
+        s.hist.merge(p->hist);
+    }
+    if (!s.count) return s;
+    const long double n = static_cast<long double>(s.count);
+    s.mean_ns = static_cast<double>(sum / n);
+    long double var = sumsq / n - static_cast<long double>(s.mean_ns) * s.mean_ns;
+    s.stddev_ns = static_cast<double>(std::sqrt(std::max<long double>(var, 0)));
+    s.p50_ns = s.hist.percentile(0.50);
+    s.p90_ns = s.hist.percentile(0.90);
+    s.p99_ns = s.hist.percentile(0.99);
+    s.p999_ns = s.hist.percentile(0.999);
+    s.p9999_ns = s.hist.percentile(0.9999);
     return s;
 }
 

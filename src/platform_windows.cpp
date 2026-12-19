@@ -360,7 +360,15 @@ void File::truncate(uint64_t n) {
 }
 
 void File::sync() {
-    if (!FlushFileBuffers(h_)) throw_win("FlushFileBuffers", path_);
+    if (FlushFileBuffers(h_)) return;
+    DWORD e = GetLastError();
+    if (e == ERROR_ACCESS_DENIED && (flags_ & open_flags::append)) {
+        // Append-only handles lack FILE_WRITE_DATA; flush the file's cached data through a second handle.
+        HandleGuard g{CreateFileW(long_path(path_).c_str(), GENERIC_WRITE, kShareAll, nullptr, OPEN_EXISTING, 0, nullptr)};
+        if (g.h != kInvalid && FlushFileBuffers(g.h)) return;
+        e = GetLastError();
+    }
+    throw_win("FlushFileBuffers", path_, e);
 }
 
 void File::datasync() { sync(); }
@@ -837,6 +845,26 @@ size_t page_size() {
     SYSTEM_INFO si{};
     GetSystemInfo(&si);
     return si.dwPageSize;
+}
+
+bool long_paths_enabled() {
+    // RtlAreLongPathsEnabled (Windows 10 1607+) combines the registry switch and the manifest.
+    using Fn = BOOLEAN(NTAPI*)();
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    auto fn = nt ? reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(nt, "RtlAreLongPathsEnabled"))) : nullptr;
+    return fn && fn() != 0;
+}
+
+CpuTimes cpu_times() {
+    CpuTimes c;
+    FILETIME idle, kernel, user, pc, pe, pk, pu;
+    auto sec = [](const FILETIME& f) { return static_cast<double>((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime) / 1e7; };
+    if (!GetSystemTimes(&idle, &kernel, &user) || !GetProcessTimes(GetCurrentProcess(), &pc, &pe, &pk, &pu)) return c;
+    c.total_s = sec(kernel) + sec(user);  // kernel time includes idle time
+    c.busy_s = c.total_s - sec(idle);
+    c.self_s = sec(pk) + sec(pu);
+    c.valid = true;
+    return c;
 }
 
 size_t direct_io_alignment(const fs::path&) { return 4096; }

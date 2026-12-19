@@ -162,11 +162,27 @@ FSB_TEST(concurrency, rename_race, "racing renames of one source: exactly one su
             if (!ec) wins[round]++;
         }
     });
+    // Every round must end with exactly one file holding the payload. POSIX renames by name, so
+    // exactly one caller wins. Win32 opens the source and renames the handle, so callers that
+    // opened it before the first rename all "succeed" and move the same file again.
+    int multi = 0;
     for (int r = 0; r < 100; ++r) {
-        CHECK_MSG(wins[r] == 1, "round ", r, ": ", wins[r].load(), " successful renames");
         CHECK(!fs::exists(ctx.path(cat("src_", r))));
+        CHECK_MSG(wins[r] >= 1, "round ", r, ": no rename succeeded");
+        if (wins[r] > 1) ++multi;
+        std::vector<std::string> dst;
+        for (auto& n : list_names(ctx.root))
+            if (n.rfind(cat("dst_", r, "_"), 0) == 0) dst.push_back(n);
+        CHECK_MSG(dst.size() == 1, "round ", r, ": ", dst.size(), " destination files");
+        CHECK(read_file(ctx.path(dst[0])) == cat("payload", r));
     }
     CHECK_EQ(list_names(ctx.root).size(), 100u);
+#ifdef _WIN32
+    ctx.feature("Racing renames of one name", multi ? cat("handle-based: ", multi, "/100 rounds had several winners")
+                                                    : "one winner per round");
+#else
+    CHECK_MSG(multi == 0, multi, " of 100 rounds had more than one successful rename");
+#endif
 }
 
 FSB_TEST(concurrency, readers_during_writes, "readers racing a writer only see whole 4 KiB blocks (torn-read check)") {

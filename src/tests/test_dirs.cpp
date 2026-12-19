@@ -26,7 +26,8 @@ FSB_TEST(dirs, rmdir_nonempty, "removing a non-empty directory fails and leaves 
 
 FSB_TEST(dirs, nested_create, "create_directories builds a 64-level hierarchy and remove_all deletes it") {
     fs::path p = ctx.path("n");
-    for (int i = 0; i < 63; ++i) p /= cat("l", i);
+    // One-letter components keep the full path under MAX_PATH (260) on Windows.
+    for (int i = 0; i < 63; ++i) p /= std::string(1, static_cast<char>('a' + i % 26));
     CHECK(fs::create_directories(p));
     write_file(p / "leaf.txt", "leaf");
     CHECK(read_file(p / "leaf.txt") == "leaf");
@@ -83,35 +84,46 @@ FSB_TEST(dirs, dir_link_count, "directory link count convention (2 + subdirector
 FSB_TEST(dirs, long_paths, "absolute paths longer than 260 / 1100 / 3900 characters") {
     std::string comp(100, 'p');
     fs::path p = ctx.root;
+    size_t prefix = 0;
+#ifdef _WIN32
+    // Without LongPathsEnabled, Win32 caps ordinary paths at MAX_PATH. \\?\ paths bypass the
+    // cap and show what the filesystem itself supports.
+    const bool verbatim = !plat::long_paths_enabled();
+    ctx.feature("Win32 long paths (LongPathsEnabled)", verbatim ? "off: ordinary paths capped at 260" : "on");
+    const fs::path vroot(L"\\\\?\\" + fs::path(ctx.root).make_preferred().lexically_normal().wstring());
+    if (verbatim) {
+        p = vroot;
+        prefix = 4;
+    }
+#endif
+    auto len = [&](const fs::path& q) { return path_str(q).size() - prefix; };
     size_t longest_ok = 0;
     std::string failure;
     for (size_t target : {300u, 1100u, 3900u}) {  // absolute length; Linux PATH_MAX is 4096
-        while (path_str(p).size() < target) p /= comp;
+        while (len(p) < target) p /= comp;
         auto ec = capture_error([&] {
             fs::create_directories(p);
             write_file(p / "f.txt", "deep");
             if (read_file(p / "f.txt") != "deep") throw std::runtime_error("content mismatch");
         });
         if (ec) {
-            failure = cat(path_str(p).size(), " chars: ", ec.message());
+            failure = cat(len(p), " chars: ", ec.message());
             break;
         }
-        longest_ok = path_str(p / "f.txt").size();
+        longest_ok = len(p / "f.txt");
     }
     ctx.feature("Longest path created", cat(longest_ok, " chars"));
     if (!failure.empty()) ctx.note("limit reached at " + failure);
 #ifdef _WIN32
     // Clean up bottom-up through \\?\ paths, which bypass MAX_PATH even without LongPathsEnabled.
-    for (fs::path q = p; q != ctx.root && q.has_parent_path(); q = q.parent_path()) {
+    fs::path q = verbatim ? p : fs::path(L"\\\\?\\" + fs::path(p).make_preferred().wstring());
+    for (; q != vroot && q.has_parent_path(); q = q.parent_path()) {
         std::error_code ec;
-        fs::remove(fs::path(L"\\\\?\\" + (q / "f.txt").wstring()), ec);
-        fs::remove(fs::path(L"\\\\?\\" + q.wstring()), ec);
+        fs::remove(q / "f.txt", ec);
+        fs::remove(q, ec);
     }
-    const char* hint = " (enable LongPathsEnabled in the registry)";
-#else
-    const char* hint = "";
 #endif
-    CHECK_MSG(longest_ok >= 260, "cannot create paths longer than 260 characters: ", failure, hint);
+    CHECK_MSG(longest_ok >= 260, "cannot create paths longer than 260 characters: ", failure);
 }
 
 }  // namespace fsb

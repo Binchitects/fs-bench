@@ -237,4 +237,43 @@ FSB_BENCH(ops, cross_device, "copy and move a large file and a tree to --alt-tar
     }
 }
 
+FSB_BENCH(ops, copy_sizes, "kernel copy of many files at 4K / 64K / 1M / 16M (files/s and MB/s, syncfs included)") {
+    const uint64_t budget = std::min<uint64_t>(ctx.cfg.file_size, 256ull << 20);
+    for (uint64_t size : {4ull << 10, 64ull << 10, 1ull << 20, 16ull << 20}) {
+        const size_t n = static_cast<size_t>(std::clamp<uint64_t>(budget / size, 4, ctx.cfg.meta_files));
+        fs::path src = ctx.path(cat("src_", size)), dst = ctx.path(cat("dst_", size));
+        fs::create_directories(src);
+        fs::create_directories(dst);
+        for (size_t i = 0; i < n; ++i) fill_file(src / cat("f", i), size, i, false);
+        plat::sync_filesystem(src);
+        for (size_t i = 0; i < n; ++i) plat::drop_file_cache(src / cat("f", i));
+        auto r = time_ops(n, [&](size_t i) { plat::copy_kernel(src / cat("f", i), dst / cat("f", i)); });
+        Timer t;
+        bool synced = plat::sync_filesystem(dst);
+        r.seconds += t.elapsed_s();
+        r.bytes = n * size;
+        r.note = synced ? "cold source, incl. syncfs" : "cold source, no fs-wide sync available";
+        emit(ctx, r, "copy_sizes", cat(size_name(size), " N=", n));
+        fs::remove_all(src);
+        fs::remove_all(dst);
+    }
+}
+
+FSB_BENCH(ops, delete_sizes, "delete rate of fully allocated files at 4K / 1M / 64M (extent freeing cost)") {
+    const uint64_t budget = std::min<uint64_t>(ctx.cfg.file_size, 1ull << 30);
+    for (uint64_t size : {4ull << 10, 1ull << 20, 64ull << 20}) {
+        const size_t n = static_cast<size_t>(std::clamp<uint64_t>(budget / size, 4, ctx.cfg.meta_files));
+        fs::path d = ctx.path(cat("del_", size));
+        fs::create_directories(d);
+        for (size_t i = 0; i < n; ++i) fill_file(d / cat("f", i), size, i, false);
+        plat::sync_filesystem(d);
+        auto r = time_ops(n, [&](size_t i) { fs::remove(d / cat("f", i)); });
+        Timer t;
+        bool synced = plat::sync_filesystem(ctx.root);
+        r.seconds += t.elapsed_s();
+        r.note = synced ? "incl. syncfs" : "no fs-wide sync available";
+        emit(ctx, r, "delete_sizes", cat(size_name(size), " N=", n));
+    }
+}
+
 }  // namespace fsb

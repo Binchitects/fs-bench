@@ -3,4 +3,7 @@ build/
 /*-results.json
 /*-report.md
 /*.csv
+/*.html
+/*.jsonl
+/results/
 build-win/

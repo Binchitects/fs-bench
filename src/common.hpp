@@ -93,11 +93,34 @@ private:
 
 // ---------------------------------------------------------------- statistics
 
+// Log-linear latency histogram: exact below 16 ns, then 16 buckets per power of two
+// (bucket width <= 6.25%). Mergeable, so percentiles can be pooled across runs and threads.
+class LatencyHistogram {
+public:
+    void add(uint64_t ns, uint64_t n = 1);
+    void merge(const LatencyHistogram& o);
+    uint64_t count() const { return total_; }
+    bool empty() const { return total_ == 0; }
+    double percentile(double q) const;  // interpolated inside the bucket
+    const std::vector<uint64_t>& counts() const { return counts_; }
+    static size_t bucket_of(uint64_t ns);
+    static uint64_t bucket_lower(size_t i);  // inclusive
+    static uint64_t bucket_upper(size_t i) { return bucket_lower(i + 1); }  // exclusive
+
+private:
+    std::vector<uint64_t> counts_;
+    uint64_t total_ = 0;
+};
+
 struct LatencySummary {
     uint64_t count = 0;
     double min_ns = 0, max_ns = 0, mean_ns = 0, stddev_ns = 0;
-    double p50_ns = 0, p90_ns = 0, p99_ns = 0, p999_ns = 0;
+    double p50_ns = 0, p90_ns = 0, p99_ns = 0, p999_ns = 0, p9999_ns = 0;
+    LatencyHistogram hist;
 };
+
+// Pools summaries of several runs: exact count/min/max/mean/stddev, percentiles from the merged histogram.
+LatencySummary pool_latency(const std::vector<const LatencySummary*>& parts);
 
 class LatencyRecorder {
 public:
