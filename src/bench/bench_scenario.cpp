@@ -215,11 +215,11 @@ FSB_BENCH(scenario, varmail, "mail server: delete, create+append+fsync, append+f
 FSB_BENCH(scenario, oltp, "database: random 8K page reads/writes (70/30) plus a WAL writer doing 4K append + fdatasync") {
     fs::path data = ctx.shared_data_file(ctx.cfg.file_size, "rw");
     const unsigned workers = std::max(1u, max_threads(ctx) - 1);
-    const bool direct = ctx.direct_io_supported();
+    const bool dio = ctx.direct_io_supported();
     const size_t page = 8192;
     const uint64_t pages = ctx.cfg.file_size / page;
     std::vector<File> dh;
-    for (unsigned i = 0; i < workers; ++i) dh.push_back(File::open(data, read | write | (direct ? plat::open_flags::direct : 0u)));
+    for (unsigned i = 0; i < workers; ++i) dh.push_back(File::open(data, read | write | (dio ? plat::open_flags::direct : 0u)));
     std::error_code wal_ec;
     fs::remove(ctx.path("wal.log"), wal_ec);  // a fresh log each round, also with --keep
     File wal = File::open(ctx.path("wal.log"), write | create | append);
@@ -228,7 +228,7 @@ FSB_BENCH(scenario, oltp, "database: random 8K page reads/writes (70/30) plus a 
         bufs.emplace_back(page);
         ctx.rng.fill(bufs.back().data(), page);
     }
-    run_mix(ctx, "oltp", cat("pages=", size_name(ctx.cfg.file_size), " T=", workers, "+1 ", mode_name(direct)), workers + 1,
+    run_mix(ctx, "oltp", cat("pages=", size_name(ctx.cfg.file_size), " T=", workers, "+1 ", mode_name(dio)), workers + 1,
             {"page read 8K", "page write 8K", "wal commit 4K"}, [&](unsigned th, Rng& rng, auto& step) {
                 auto* b = bufs[th].data();
                 if (th == workers) {  // the log writer

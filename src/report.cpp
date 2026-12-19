@@ -309,11 +309,11 @@ static void print_bench_stats(Console& con, const RunSummary& sum, const std::ve
     }
     for (auto& t : sum.targets) {
         bool flagged = false;
-        std::string line = round_effect_line(sum, path_str(t.path), &flagged);
-        if (line.empty()) continue;
+        std::string effects = round_effect_line(sum, path_str(t.path), &flagged);
+        if (effects.empty()) continue;
         std::string head = "  Typical speed per round vs. each case's median" +
                            (multi ? " [" + target_label(sum, path_str(t.path)) + "]" : std::string()) + ": ";
-        con.line(flagged ? con.yellow(head + line) + "\n" + con.yellow(std::string("    ") + kRoundEffectHint) : head + line);
+        con.line(flagged ? con.yellow(head + effects) + "\n" + con.yellow(std::string("    ") + kRoundEffectHint) : head + effects);
     }
     std::sort(noisy.begin(), noisy.end(), [](auto* a, auto* b) { return a->stats.cv > b->stats.cv; });
     for (size_t i = 0; i < noisy.size() && i < 8; ++i)

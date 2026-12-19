@@ -120,11 +120,11 @@ FSB_TEST(concurrency, atomic_append, "concurrent appenders never interleave or l
 
 FSB_TEST(concurrency, exclusive_create_race, "racing exclusive creates: exactly one thread wins each round") {
     const unsigned n = worker_count();
-    std::barrier sync(static_cast<std::ptrdiff_t>(n));
+    std::barrier gate(static_cast<std::ptrdiff_t>(n));
     std::vector<std::atomic<int>> wins(100);
     parallel(n, [&](unsigned) {
         for (int round = 0; round < 100; ++round) {
-            sync.arrive_and_wait();
+            gate.arrive_and_wait();
             std::error_code ec;
             File f = File::open(ctx.path(cat("race_", round)), write | create | exclusive, ec);
             if (!ec) wins[round]++;
@@ -136,11 +136,11 @@ FSB_TEST(concurrency, exclusive_create_race, "racing exclusive creates: exactly 
 
 FSB_TEST(concurrency, mkdir_race, "racing mkdir of the same directory: exactly one thread creates it") {
     const unsigned n = worker_count();
-    std::barrier sync(static_cast<std::ptrdiff_t>(n));
+    std::barrier gate(static_cast<std::ptrdiff_t>(n));
     std::vector<std::atomic<int>> wins(100);
     parallel(n, [&](unsigned) {
         for (int round = 0; round < 100; ++round) {
-            sync.arrive_and_wait();
+            gate.arrive_and_wait();
             if (fs::create_directory(ctx.path(cat("dir_", round)))) wins[round]++;
         }
     });
@@ -149,12 +149,12 @@ FSB_TEST(concurrency, mkdir_race, "racing mkdir of the same directory: exactly o
 
 FSB_TEST(concurrency, rename_race, "racing renames of one source: exactly one succeeds, nothing is lost") {
     const unsigned n = worker_count();
-    std::barrier sync(static_cast<std::ptrdiff_t>(n));
+    std::barrier gate(static_cast<std::ptrdiff_t>(n));
     std::vector<std::atomic<int>> wins(100);
     for (int round = 0; round < 100; ++round) write_file(ctx.path(cat("src_", round)), cat("payload", round));
     parallel(n, [&](unsigned t) {
         for (int round = 0; round < 100; ++round) {
-            sync.arrive_and_wait();
+            gate.arrive_and_wait();
             std::error_code ec;
             plat::rename_noreplace(ctx.path(cat("src_", round)), ctx.path(cat("dst_", round, "_", t)), ec);
             if (plat::is_unsupported(ec))
@@ -171,8 +171,8 @@ FSB_TEST(concurrency, rename_race, "racing renames of one source: exactly one su
         CHECK_MSG(wins[r] >= 1, "round ", r, ": no rename succeeded");
         if (wins[r] > 1) ++multi;
         std::vector<std::string> dst;
-        for (auto& n : list_names(ctx.root))
-            if (n.rfind(cat("dst_", r, "_"), 0) == 0) dst.push_back(n);
+        for (auto& name : list_names(ctx.root))
+            if (name.rfind(cat("dst_", r, "_"), 0) == 0) dst.push_back(name);
         CHECK_MSG(dst.size() == 1, "round ", r, ": ", dst.size(), " destination files");
         CHECK(read_file(ctx.path(dst[0])) == cat("payload", r));
     }

@@ -48,7 +48,7 @@ inline IoSpec spec(const BenchContext& ctx, Pattern p) {
     return s;
 }
 
-inline std::string mode_name(bool direct) { return direct ? "direct" : "buffered"; }
+inline std::string mode_name(bool dio) { return dio ? "direct" : "buffered"; }
 
 inline std::string size_name(uint64_t b) {
     if (b >= (1ull << 30) && b % (1ull << 30) == 0) return cat(b >> 30, "G");
@@ -86,10 +86,17 @@ uint64_t run_threads(unsigned n, F fn) {
 // rate timeline (units per second per interval). Each counter has a single writer.
 class RateSampler {
 public:
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // padding is the point: one cache line per counter
+#endif
     struct alignas(64) Counter {
         std::atomic<uint64_t> v{0};
         void add(uint64_t n) { v.store(v.load(std::memory_order_relaxed) + n, std::memory_order_relaxed); }
     };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
     explicit RateSampler(unsigned counters, double interval_s = 0.1)
         : counters_(counters), interval_ns_(static_cast<uint64_t>(interval_s * 1e9)) {}
@@ -318,7 +325,7 @@ BenchResult time_ops(size_t n, F op) {
 }
 
 // Fills a file with incompressible data (not timed).
-inline void fill_file(const fs::path& p, uint64_t size, uint64_t seed, bool sync = true) {
+inline void fill_file(const fs::path& p, uint64_t size, uint64_t seed, bool durable = true) {
     File f = File::open(p, write | create | truncate | sequential);
     AlignedBuffer buf(static_cast<size_t>(std::min<uint64_t>(size ? size : 1, 4 << 20)));
     Rng r(seed);
@@ -327,7 +334,7 @@ inline void fill_file(const fs::path& p, uint64_t size, uint64_t seed, bool sync
         r.fill(buf.data(), n);
         f.pwrite(buf.data(), n, off);
     }
-    if (sync) f.sync();
+    if (durable) f.sync();
 }
 
 inline std::vector<bool> io_modes(BenchContext& ctx) {

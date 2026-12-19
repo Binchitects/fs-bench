@@ -1,6 +1,7 @@
 // Platform-independent helpers built on top of the File abstraction.
 #include <algorithm>
 #include <cerrno>
+#include <cstring>
 
 #include "common.hpp"
 #include "platform.hpp"
@@ -87,7 +88,7 @@ void copy_readwrite(const fs::path& src, const fs::path& dst, size_t bufsize, bo
         size_t got = in.pread(buf.data(), io, off);
         if (got == 0) break;
         size_t wlen = direct ? (got + align - 1) / align * align : got;
-        if (wlen > got) std::fill(buf.data() + got, buf.data() + wlen, 0);
+        if (wlen > got) std::memset(buf.data() + got, 0, wlen - got);
         out.pwrite(buf.data(), wlen, off);
         off += got;
     }
