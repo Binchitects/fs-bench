@@ -264,8 +264,8 @@ bool is_unsupported(const std::error_code& ec);
 bool is_permission_error(const std::error_code& ec);
 
 void platform_init();  // console setup etc.
-// A form of the path that the system takes literally: on Windows with the prefix \\\\?\\, which allows long paths and
-// names ending in a space or dot; elsewhere the path itself.
+// A form of the path that the system takes literally: on Windows with the \\?\ prefix, which allows long paths
+// and names ending in a space or dot; elsewhere the path itself.
 fs::path verbatim_path(const fs::path& p);
 const char* platform_name();  // "linux", "windows", ...
 

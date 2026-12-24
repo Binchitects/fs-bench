@@ -681,6 +681,13 @@ SystemInfo system_info() {
     }
     std::string cpu = read_first_line_matching("/proc/cpuinfo", "model name");
     if (auto pos = cpu.find(':'); pos != std::string::npos) si.cpu = cpu.substr(pos + 2);
+    if (si.cpu.empty()) {  // ARM kernels give no model name; boards often have one in the device tree
+        std::ifstream f("/proc/device-tree/model");
+        std::getline(f, si.cpu, '\0');
+        std::string part = read_first_line_matching("/proc/cpuinfo", "CPU part");
+        if (auto pos = part.find(':'); si.cpu.empty() && pos != std::string::npos) si.cpu = "ARM CPU part" + part.substr(pos + 1);
+        if (si.cpu.empty()) si.cpu = "unknown";
+    }
     si.cpu_count = static_cast<unsigned>(::sysconf(_SC_NPROCESSORS_ONLN));
     struct sysinfo s{};
     if (::sysinfo(&s) == 0) si.ram_bytes = static_cast<uint64_t>(s.totalram) * s.mem_unit;

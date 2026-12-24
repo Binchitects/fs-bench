@@ -249,7 +249,9 @@ public:
             metric("cpu", "voluntary context switches", Unit::Count, num(u.voluntary_ctx));
             metric("cpu", "involuntary context switches", Unit::Count, num(u.involuntary_ctx));
         }
-        metric("memory", "peak resident memory", Unit::Bytes, num(std::max(peak_rss, u.largest_rss)),
+        // Unknown (not zero) for a program that ended before the first sample and stayed smaller than fsbench.
+        const uint64_t peak = std::max(peak_rss, u.largest_rss);
+        if (peak) metric("memory", "peak resident memory", Unit::Bytes, num(peak),
                tl.build([](const Tick& k) { return static_cast<double>(k.u.rss); }, false), "B");
         metric("memory", u.faults_split ? "page faults without disk access" : "page faults", Unit::Count, num(u.minor_faults));
         if (u.faults_split) metric("memory", "page faults that read the disk", Unit::Count, num(u.major_faults));
@@ -299,7 +301,7 @@ public:
         }
 
         line = con_.bold(ended ? fmt_duration_ns(wall * 1e9) : fmt_duration_ns(span * 1e9) + " (time limit)");
-        line += cat("  CPU ", fmt_duration_ns((u.user_s + u.sys_s) * 1e9), "  memory ", fmt_bytes(num(std::max(peak_rss, u.largest_rss))));
+        line += cat("  CPU ", fmt_duration_ns((u.user_s + u.sys_s) * 1e9), "  memory ", peak ? fmt_bytes(num(peak)) : std::string("n/a"));
         if (u.io_valid) line += cat("  read ", fmt_bytes(num(u.read_bytes)), "  wrote ", fmt_bytes(num(u.write_bytes)));
         if (disk0.valid && disk1.valid)
             line += con_.dim(cat("  disk: ", fmt_bytes(diff(disk1.read_bytes, disk0.read_bytes)), " in, ",

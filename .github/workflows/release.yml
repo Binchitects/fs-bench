@@ -1,0 +1,189 @@
+# Builds the download packages. A tag vX.Y.Z publishes them as a GitHub release whose text is the
+# matching section of CHANGELOG.md. Changes to the packaging itself get a dry run without publishing.
+#
+# To release: set the version in src/version.hpp, add its section to CHANGELOG.md, merge, then
+#   git tag v1.2.3 && git push origin v1.2.3
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths: [.github/workflows/release.yml, CMakeLists.txt, CHANGELOG.md, src/version.hpp]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        name: Check version, tag and changelog
+        run: |
+          version="$(sed -n 's/.*FSBENCH_VERSION "\(.*\)".*/\1/p' src/version.hpp)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in src/version.hpp"; exit 1
+          fi
+          awk -v v="$version" '/^## \[/ { on = index($0, "## [" v "]") == 1; next } on' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for $version"; exit 1
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@v6
+        with:
+          name: notes
+          path: notes.md
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, os: linux, arch: x64 }
+          - { runner: ubuntu-24.04-arm, os: linux, arch: arm64 }
+          - { runner: windows-latest, os: windows, arch: x64 }
+          - { runner: windows-11-arm, os: windows, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFSBENCH_STATIC=ON -DFSBENCH_PACKAGE_ARCH=${{ matrix.arch }}
+          cmake --build build --config Release --parallel
+
+      - name: Package
+        run: |
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd build && cpack -C Release -G ZIP)
+            cp build/Release/fsbench.exe dist/fsbench-windows-${{ matrix.arch }}.exe
+            cp build/*.zip dist/
+          else
+            command -v rpmbuild > /dev/null || { sudo apt-get update -q && sudo apt-get install -yq rpm; }
+            (cd build && cpack -G "TGZ;DEB;RPM")
+            strip -o dist/fsbench-linux-${{ matrix.arch }} build/fsbench
+            cp build/*.tar.gz build/*.deb build/*.rpm dist/
+          fi
+          ls -l dist
+
+      - name: Check that the binary needs nothing installed
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            if grep -aiqE "(vcruntime|msvcp|ucrtbase|api-ms-win-crt)[a-z0-9_-]*\.dll" dist/*.exe; then
+              echo "::error::the C runtime is not linked statically"; exit 1
+            fi
+          else
+            file dist/fsbench-linux-* | tee /dev/stderr | grep -q "statically linked"
+          fi
+
+      - name: Test the packaged binary
+        run: |
+          mkdir -p "$RUNNER_TEMP/fsb" unpacked
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd unpacked && 7z x ../dist/*.zip > /dev/null)
+            bin="$(find unpacked -name fsbench.exe)"
+          else
+            tar -xzf dist/*.tar.gz -C unpacked
+            bin="$(find unpacked -name fsbench -type f -perm -u+x)"
+          fi
+          find unpacked -type f
+          "$bin" --version | tee /dev/stderr | grep -q "^fsbench ${{ needs.version.outputs.version }} "
+          "$bin" test -t "$RUNNER_TEMP/fsb" --no-color
+          "$bin" app -t "$RUNNER_TEMP/fsb" -r 2 --no-color -- "$bin" --version
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: package-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+    needs: version
+
+  # The Linux files must run on old and unusual distributions, and the packages must install.
+  linux-distributions:
+    needs: [version, package]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: dist
+      - name: Run and install in containers
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          chmod +x dist/fsbench-linux-${{ matrix.arch }}
+          check() {  # image, command
+            echo "::group::$1"
+            docker run --rm -v "$PWD/dist:/dist:ro" "$1" sh -ec "$2"
+            echo "::endgroup::"
+          }
+          run="/dist/fsbench-linux-${{ matrix.arch }} test -t /tmp --no-color | tail -n 25; /dist/fsbench-linux-${{ matrix.arch }} app -r 2 --no-color -- ls"
+          for image in centos:7 debian:10 alpine:latest; do check "$image" "$run"; done
+          installed="fsbench --version | grep -q '^fsbench $VERSION ' && fsbench test -t /tmp --filter 'apps/*' --no-color | tail -n 12"
+          check debian:stable "dpkg -i /dist/*.deb && $installed && dpkg -r fsbench"
+          check fedora:latest "rpm -i /dist/*.rpm && $installed && rpm -e fsbench"
+
+  assemble:
+    needs: [package, linux-distributions]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+          cat SHA256SUMS
+          test "$(ls | wc -l)" -eq 13
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-files
+          path: dist/*
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, assemble]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-files
+          path: dist
+      - uses: actions/download-artifact@v7
+        with:
+          name: notes
+      - name: Attest where the files were built
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A draft first, so that nobody sees a release with half of its files.
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "fsbench ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
