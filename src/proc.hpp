@@ -23,12 +23,13 @@ struct ProcUsage {
 
     bool io_valid = false;             // bytes and calls through read/write-style system calls
     uint64_t read_bytes = 0, write_bytes = 0, read_calls = 0, write_calls = 0;
-    bool storage_valid = false;        // bytes that reached the storage layer on behalf of the tree (Linux)
+    bool storage_valid = false;        // bytes that reached the storage layer on behalf of the tree (Linux, macOS)
+    bool storage_complete = true;      // false: some process ended before its bytes could be read (macOS)
     uint64_t storage_read = 0, storage_write = 0;
     uint64_t storage_cancelled = 0;    // part of storage_write dropped before it was written, e.g. deleted files
     uint64_t storage_written() const { return storage_write - std::min(storage_write, storage_cancelled); }
 
-    bool faults_split = false;         // major/minor known separately (Linux)
+    bool faults_split = false;         // major/minor known separately (Linux, macOS)
     uint64_t major_faults = 0, minor_faults = 0;  // minor = all faults when not split
     bool ctx_valid = false;
     uint64_t voluntary_ctx = 0, involuntary_ctx = 0;
@@ -63,7 +64,7 @@ public:
     virtual bool stop(double grace_s) = 0;
     // Totals since launch / attach. Complete once the tree is gone.
     virtual ProcUsage usage() = 0;
-    // Exit code of the main process (128 + signal number if a signal ended it on Linux).
+    // Exit code of the main process (128 + signal number if a signal ended it on Linux and macOS).
     virtual int exit_code() const = 0;
 };
 
@@ -77,6 +78,7 @@ struct DiskCounters {
     uint64_t read_bytes = 0, write_bytes = 0;
     double read_s = 0, write_s = 0;    // summed request times
     double busy_s = 0;                 // time with at least one request in flight
+    bool busy_valid = true;
 };
 
 class DiskMonitor {
@@ -87,7 +89,7 @@ public:
 
 private:
     std::string device_;
-    std::string source_;  // Linux: stat file in /sys; Windows: volume path
+    std::string source_;  // Linux: stat file in /sys; Windows: volume path; macOS: registry id of the driver
 };
 
 struct SystemCounters {
@@ -97,7 +99,7 @@ struct SystemCounters {
 };
 SystemCounters system_counters();
 
-// Empties the page cache system-wide. Needs root on Linux; not available on Windows.
+// Empties the page cache system-wide. Needs root on Linux and macOS; not available on Windows.
 bool drop_all_caches();
 
 // Ctrl-C handling: after install, interrupted() turns true instead of the process dying,

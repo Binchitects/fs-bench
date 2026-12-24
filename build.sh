@@ -1,15 +1,18 @@
 #!/usr/bin/env sh
-# Builds fsbench on Linux. Uses CMake when available, otherwise calls the compiler directly.
+# Builds fsbench on Linux and macOS. Uses CMake when available, otherwise calls the compiler directly.
 # Extra compiler and linker flags: CXXFLAGS and LDFLAGS (e.g. LDFLAGS=-static).
 set -eu
 cd "$(dirname "$0")"
-jobs="$(nproc 2>/dev/null || echo 4)"
+jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
 if command -v cmake >/dev/null 2>&1; then
     cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
     cmake --build build -j"$jobs"
 else
     CXX="${CXX:-g++}"
+    if [ "$(uname -s)" = Darwin ]; then
+        LDFLAGS="${LDFLAGS:-} -framework IOKit -framework CoreFoundation"
+    fi
     obj=build/obj
     mkdir -p "$obj"
     newest_header="$(ls -t src/*.hpp src/*/*.hpp build.sh | head -n 1)"

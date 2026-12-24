@@ -81,7 +81,7 @@ Programs (app, impact):
       --cleanup COMMAND    shell command to run after every run, not measured
   -C, --cwd DIR            directory to run the programs in
       --tree DIR           app: count files and bytes the program adds below DIR
-      --cold               app: empty the page cache before every run (Linux, root)
+      --cold               app: empty the page cache before every run (Linux and macOS, root)
       --interval TIME      app: sampling interval of the timelines (default 100ms)
       --name NAME          impact: name of the state without the program (default: idle);
                            without a program only this state is measured
@@ -207,19 +207,25 @@ static int selftest_helper(const std::vector<std::string>& a) {
         return 0;
     }
     if (a[0] == "nested" && a.size() == 3) {
+#ifndef _WIN32
+        // An ordinary child of an ordinary program: same process group, reaped at once.
+        const std::string cmd = "\"" + self + "\" selftest-helper write \"" + a[1] + "\" " + a[2] + "; exit $?";
+        return std::system(cmd.c_str()) == 0 ? 0 : 1;
+#else
         plat::LaunchSpec s;
         s.argv = {self, "selftest-helper", "write", a[1], a[2]};
         auto p = plat::AppProcess::launch(s);
         while (!p->wait(1)) {
         }
         return p->exit_code();
+#endif
     }
     if (a[0] == "background" && a.size() == 3) {  // returns at once; the writer outlives it
         const std::string cmd = "\"" + self + "\" selftest-helper write \"" + a[1] + "\" " + a[2];
 #ifdef _WIN32
         return plat::run_shell("start \"\" /b " + cmd, {}, false);
 #else
-        return plat::run_shell(cmd + " &", {}, false);
+        return std::system((cmd + " &").c_str()) == 0 ? 0 : 1;
 #endif
     }
     if (a[0] == "spin") {

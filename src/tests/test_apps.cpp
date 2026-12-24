@@ -27,11 +27,19 @@ void finish(plat::AppProcess& p, bool descendants_too = false) {
 }
 
 // All of `mib` MiB must be counted, and little else (loading a program reads, but hardly writes).
-void check_written(const plat::ProcUsage& u, uint64_t mib) {
-    CHECK(u.io_valid);
-    CHECK_MSG(u.write_bytes >= mib << 20, "counted ", u.write_bytes, " bytes");
-    CHECK_MSG(u.write_bytes < (mib << 20) + (64 << 10), "counted ", u.write_bytes, " bytes");
-    CHECK_MSG(u.write_calls >= mib && u.write_calls < mib + 50, "counted ", u.write_calls, " calls");
+void check_written(TestContext& ctx, const plat::ProcUsage& u, uint64_t mib) {
+    if (u.io_valid) {
+        CHECK_MSG(u.write_bytes >= mib << 20, "counted ", u.write_bytes, " bytes");
+        CHECK_MSG(u.write_bytes < (mib << 20) + (64 << 10), "counted ", u.write_bytes, " bytes");
+        CHECK_MSG(u.write_calls >= mib && u.write_calls < mib + 50, "counted ", u.write_calls, " calls");
+        return;
+    }
+    // macOS: no counters of system calls, but of the file data each process changed.
+    CHECK(u.storage_valid);
+    ctx.note(cat("counted ", u.storage_write, " bytes", u.storage_complete ? "" : ", reported as incomplete"));
+    CHECK_MSG(u.storage_write < (mib << 20) + (1 << 20), "counted ", u.storage_write, " bytes");
+    // Missing something is allowed there, claiming completeness then is not.
+    if (u.storage_complete) CHECK_MSG(u.storage_write >= mib << 20, "counted ", u.storage_write, " bytes");
 }
 
 }  // namespace
@@ -41,7 +49,9 @@ FSB_TEST(apps, counts_writes, "bytes and calls written by a program are counted 
     finish(*p);
     CHECK_EQ(p->exit_code(), 0);
     CHECK_EQ(fs::file_size(ctx.path("f")), 8u << 20);
-    check_written(p->usage(), 8);
+    const auto u = p->usage();
+    CHECK_MSG(u.storage_complete, "a single process was not fully accounted for");
+    check_written(ctx, u, 8);
 }
 
 FSB_TEST(apps, counts_grandchildren, "I/O of a grandchild that already ended is included") {
@@ -49,7 +59,7 @@ FSB_TEST(apps, counts_grandchildren, "I/O of a grandchild that already ended is 
     finish(*p);
     CHECK_EQ(p->exit_code(), 0);
     CHECK_EQ(fs::file_size(ctx.path("f")), 8u << 20);
-    check_written(p->usage(), 8);
+    check_written(ctx, p->usage(), 8);
 }
 
 FSB_TEST(apps, counts_background, "I/O of a process that outlives the program is included") {
@@ -57,7 +67,7 @@ FSB_TEST(apps, counts_background, "I/O of a process that outlives the program is
     finish(*p, true);
     CHECK_EQ(p->exit_code(), 0);
     CHECK_EQ(fs::file_size(ctx.path("f")), 8u << 20);
-    check_written(p->usage(), 8);
+    check_written(ctx, p->usage(), 8);
 }
 
 FSB_TEST(apps, counts_cpu, "CPU time matches a busy loop of known length") {

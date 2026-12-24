@@ -115,7 +115,7 @@ public:
         run_hook("--prepare", opt_.prepare, opt_, cfg_.verbose);
         if (cfg_.sync_between) plat::sync_filesystem(dir_);
         if (opt_.cold && !plat::drop_all_caches() && !cold_warned_) {
-            con_.warn("cannot empty the page cache (needs root on Linux, not available on Windows); runs may start warm");
+            con_.warn("cannot empty the page cache (needs root; not available on Windows); runs may start warm");
             cold_warned_ = true;
         }
         if (cfg_.cooldown_s > 0) sleep_s(cfg_.cooldown_s);
@@ -265,10 +265,11 @@ public:
             metric("io", "write calls", Unit::Count, num(u.write_calls));
         }
         if (u.storage_valid) {
+            const std::string missed = u.storage_complete ? "" : "at least this much: some short-lived child process ended before its disk use could be read";
             metric("io", "fetched from storage", Unit::Bytes, num(u.storage_read),
-                   tl.build([](const Tick& k) { return static_cast<double>(k.u.storage_read); }, true), "B/s");
+                   tl.build([](const Tick& k) { return static_cast<double>(k.u.storage_read); }, true), "B/s", missed);
             metric("io", "sent to storage", Unit::Bytes, num(u.storage_written()),
-                   tl.build([](const Tick& k) { return static_cast<double>(k.u.storage_write); }, true), "B/s");
+                   tl.build([](const Tick& k) { return static_cast<double>(k.u.storage_write); }, true), "B/s", missed);
         }
         if (disk0.valid && disk1.valid) {
             const double reads = diff(disk1.reads, disk0.reads), writes = diff(disk1.writes, disk0.writes);
@@ -278,12 +279,12 @@ public:
                    tl.build([](const Tick& k) { return static_cast<double>(k.disk.write_bytes); }, true), "B/s");
             metric("disk", "read requests", Unit::Count, reads);
             metric("disk", "write requests", Unit::Count, writes);
-            metric("disk", "busy time", Unit::Seconds, std::max(0.0, disk1.busy_s - disk0.busy_s),
+            if (disk1.busy_valid) metric("disk", "busy time", Unit::Seconds, std::max(0.0, disk1.busy_s - disk0.busy_s),
                    tl.build([](const Tick& k) { return 100 * k.disk.busy_s; }, true), "%");
         }
 
         metric("files", "disk space used", Unit::Bytes, diff(fs0.free_bytes, fs1.free_bytes));
-        if (fs0.total_inodes) metric("files", "inodes used", Unit::Count, diff(fs0.free_inodes, fs1.free_inodes));
+        if (fs0.total_inodes) metric("files", "inodes used", Unit::Count, diff(fs1.total_inodes - fs1.free_inodes, fs0.total_inodes - fs0.free_inodes));
         if (opt_.tree) {
             auto tree1 = measure_tree(*opt_.tree);
             metric("files", "files added to the tree", Unit::Count, diff(tree1.files, tree0.files));
@@ -703,6 +704,8 @@ const std::map<std::string, std::string>& app_descriptions() {
         {"app/memory", "resident memory of all its processes together (shared pages count once per process)"},
 #ifdef _WIN32
         {"app/io", "read and write calls of all its processes: files, pipes and devices"},
+#elif defined(__APPLE__)
+        {"app/io", "bytes its processes read from the disk and wrote to files; macOS does not count read and write calls"},
 #else
         {"app/io", "read and write calls of all its processes, and how much of that the storage layer had to handle"},
 #endif
