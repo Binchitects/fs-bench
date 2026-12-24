@@ -54,6 +54,8 @@ if(APPLE)
   # Leave symbols out while linking: stripping later would break the code signature.
   target_link_options(fsbench PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-S)
   target_link_libraries(fsbench PRIVATE "-framework IOKit" "-framework CoreFoundation")
+  # Ad-hoc signature. The linker signs only the Apple silicon half of a universal binary.
+  add_custom_command(TARGET fsbench POST_BUILD COMMAND codesign --force --sign - $<TARGET_FILE:fsbench> VERBATIM)
 endif()
 
 # macOS has no static system libraries; a program that uses only those runs on every Mac anyway.
