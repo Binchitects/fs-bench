@@ -1,13 +1,46 @@
-# fsbench — filesystem test suite & benchmark
+# fsbench — filesystem tests, benchmarks and program impact
 
-A single native C++20 binary for **Linux and Windows** that
+**[Download](https://github.com/Binchitects/fs-bench/releases/latest)** · [Changelog](CHANGELOG.md)
 
-1. **verifies filesystem behaviour**: 91 functional tests covering I/O semantics, metadata, directories, names, copy / move / rename / delete, links, advanced features and concurrency;
+A single native C++20 binary for **Linux and Windows** (x64 and ARM64) that
+
+- **tests and benchmarks filesystems** (`fsbench test`, `fsbench bench`),
+- **measures what a program costs**: time, CPU, memory, bytes read and written, disk traffic, space used ([`fsbench app`](#what-does-a-program-cost-fsbench-app)),
+- **measures how much a program slows down everything else** while it runs ([`fsbench impact`](#what-does-it-do-to-everything-else-fsbench-impact)).
+
+In detail, it
+
+1. **verifies filesystem behaviour**: 98 functional tests covering I/O semantics, metadata, directories, names, copy / move / rename / delete, links, advanced features and concurrency;
 2. **builds a feature matrix** showing what the filesystem supports (sparse files, reflinks, xattrs/ADS, case sensitivity, timestamp resolution, …);
 3. **benchmarks performance**: sequential and random I/O, access skew, read/write mixes, fsync cost, compressible data, fragmentation, sync latency, metadata rates, directory scaling, file-size sweeps, copy/move/delete, and application workloads (file server, web server, mail server, OLTP database);
 4. **repeats every benchmark** in round-robin rounds and reports **statistics across runs**: mean, 95% confidence interval, CV, outliers, drift, pooled latency percentiles;
 5. **compares filesystems side by side** with a significance test (Welch's t-test) for every case;
-6. writes **HTML (with charts), JSON, CSV and Markdown** reports, plus a crash-safe run log, and can **merge results from several runs** later.
+6. **tracks whole process trees**, so short-lived helpers of a program are counted too, and compares programs or versions of one with the same statistics;
+7. writes **HTML (with charts), JSON, CSV and Markdown** reports, plus a crash-safe run log, and can **merge results from several runs** later.
+
+## Download
+
+Every [release](https://github.com/Binchitects/fs-bench/releases/latest) has ready-made files. They need nothing installed.
+
+| System | File |
+|---|---|
+| Linux, any distribution | `fsbench-linux-x64`, `fsbench-linux-arm64`: the program itself |
+| Debian, Ubuntu | `fsbench-<version>-linux-<arch>.deb` |
+| Fedora, RHEL, openSUSE | `fsbench-<version>-linux-<arch>.rpm` |
+| Windows 10 and later | `fsbench-windows-x64.exe`, `fsbench-windows-arm64.exe`: the program itself |
+| with documentation | `fsbench-<version>-<system>-<arch>.tar.gz` or `.zip` |
+
+```bash
+curl -fLo fsbench https://github.com/Binchitects/fs-bench/releases/latest/download/fsbench-linux-x64
+chmod +x fsbench
+./fsbench --version
+```
+
+The Windows programs are not code-signed, so SmartScreen may warn about a downloaded copy (*More info → Run anyway*). To check a download, compare it with `SHA256SUMS`, or ask GitHub to confirm that this repository's workflow built it:
+
+```bash
+gh attestation verify fsbench --repo Binchitects/fs-bench
+```
 
 ## Build
 
@@ -30,7 +63,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config R
 
 **Cross-compile a Windows .exe from Linux** (with [Zig](https://ziglang.org) as the C++ toolchain)
 ```bash
-zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Isrc src/*.cpp src/tests/*.cpp src/bench/*.cpp -ladvapi32 -o build-win/fsbench.exe
+zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Isrc src/*.cpp src/tests/*.cpp src/bench/*.cpp -ladvapi32 -lwinmm -o build-win/fsbench.exe
 ```
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` builds and runs the suite on Ubuntu and Windows (MSVC, NTFS).
@@ -39,6 +72,9 @@ The GitHub Actions workflow in `.github/workflows/ci.yml` builds and runs the su
 
 ```
 fsbench [all|test|bench|list|info] [options]
+fsbench app [options] -- PROGRAM [ARGS...]
+fsbench impact [options] -- PROGRAM [ARGS...]
+fsbench report FILE[=LABEL]... [options]
 ```
 
 | Command | What it does |
@@ -48,6 +84,9 @@ fsbench [all|test|bench|list|info] [options]
 | `bench` | benchmarks only |
 | `list` | list every test and benchmark with a description |
 | `info` | system and filesystem information for the targets |
+| `app` | what a program costs, see [below](#what-does-a-program-cost-fsbench-app) |
+| `impact` | how much a program slows down the rest of the system, see [below](#what-does-it-do-to-everything-else-fsbench-impact) |
+| `report` | merge or compare saved results, see [Reports and logs](#reports-and-logs) |
 
 Key options (`fsbench --help` lists all of them):
 
@@ -66,6 +105,7 @@ Key options (`fsbench --help` lists all of them):
 | `--json FILE`, `--csv FILE`, `--md FILE` | reports; `--csv` also writes `FILE_runs.csv`, `FILE_tests.csv` and, with several targets, `FILE_compare.csv` |
 | `--log FILE` | append every run as one JSON line the moment it finishes |
 | `-o, --out-dir DIR` | write all of the above into `DIR` with a timestamped name |
+| `--fail-if-worse PCT` | exit with code 3 if anything is significantly worse than the baseline by more than PCT percent |
 | `--keep` | keep the scratch files |
 
 Examples:
@@ -89,7 +129,7 @@ fsbench bench -t /mnt/nvme -r 10 --warmup 1 --cooldown 2s -o results/
 fsbench report results/monday.json=before results/friday.json=after --html before-after.html
 ```
 
-All work happens in a fresh `fsbench-<pid>-<time>` directory under each target, which is removed at the end unless you pass `--keep`. The exit code is `0` when everything passes, `1` if any test fails or any benchmark errors, and `2` for usage errors.
+All work happens in a fresh `fsbench-<pid>-<time>` directory under each target, which is removed at the end unless you pass `--keep`. The exit code is `0` when everything passes, `1` if any test fails or any benchmark errors, `2` for usage errors, `3` for a regression found by `--fail-if-worse`, and `130` when interrupted.
 
 ### Profiles
 
@@ -100,6 +140,78 @@ All work happens in a fresh `fsbench-<pid>-<time>` directory under each target, 
 | full | 4 GiB | 10 s | 4K, 64K, 1M, 8M | 4K, 64K | 1 … 32 | 90 … 10% | 50 000 | 20 000 | 1 warm-up + 5 |
 
 The data size shrinks automatically if the target lacks free space (about 3× the data size is needed).
+
+## What does a program cost? `fsbench app`
+
+```bash
+# Run an importer 5 times and watch the filesystem it writes to
+fsbench app -t /data --tree /data -- ./import --file big.csv
+
+# Compare two versions, 10 rounds, all reports in results/
+fsbench app -t /data -c "old=./import-1.4 big.csv" -c "new=./import-1.5 big.csv" --cleanup "rm -f /data/import.db" -r 10 -o results/
+
+# Watch a service that is already running for a minute, three times
+fsbench app --pid 4321 --duration 60s -r 3
+
+# In CI: fail if the new version is significantly worse by more than 10%
+fsbench app -c "old=./old" -c "new=./new" -r 10 --fail-if-worse 10
+```
+
+| Group | What is measured |
+|---|---|
+| `app/time` | wall clock, CPU time in the program and in the kernel, time to flush what it left in memory |
+| `app/cpu` | average cores used, context switches (Linux) |
+| `app/memory` | peak memory of all its processes together, page faults |
+| `app/io` | bytes and calls it read and wrote; on Linux also how much of that reached the storage layer |
+| `app/disk` | traffic, requests and busy time of the whole disk, including the final flush |
+| `app/files` | space and inodes used, and with `--tree DIR` the files and bytes added there |
+| `app/system` | CPU used by others, drop in available memory, and on Linux the time tasks spent waiting for CPU, I/O and memory |
+
+- **Every process counts**: children, grandchildren and processes that outlive their parent. The numbers come from the kernel's own accounting when a process ends (a job object on Windows), not from sampling, so nothing is too short-lived. Two exceptions are sampled: memory over time, and everything about programs observed with `--pid`.
+- **Everything is a cost**, so *better* means less. A faster program that uses more CPU is better in one row and worse in another. Decide which rows matter to you.
+- `app/disk`, `app/files` and `app/system` see the **whole machine**. fsbench reports how busy the disk is before it starts; on a busy system trust `app/io` first.
+- Services started through a daemon that was already running (Docker, systemd, a database server) do their work outside the program's process tree. Use `--pid` for the daemon, or `fsbench impact`.
+- On Linux, data moved with `splice`, `mmap` or `io_uring` does not pass through read and write calls. It is missing from *read/written by the program* but included in *fetched from/sent to storage*.
+- On Windows, *read/written by the program* covers files, pipes and devices alike.
+- Programs run in the background with no input. Their output is discarded unless you pass `--show-output`. `--cold` empties the page cache before every run (Linux, root).
+
+## What does it do to everything else? `fsbench impact`
+
+```bash
+# How much does a backup disturb the machine?
+fsbench impact -t /data -- ./backup.sh
+
+# Compare two candidates with an idle system
+fsbench impact -t /data -c "rsync=rsync -a /src /data/copy" -c "restic=restic backup /src" --html impact.html
+```
+
+Small operations run at a fixed, light pace, first on the idle system and then while the program runs. The program is started again if it finishes early. The order alternates every round, so that slow drift of the machine cancels out.
+
+| Probe | What it feels like when it gets slower |
+|---|---|
+| `disk_read` (4 KiB random read) | programs start and open files slowly |
+| `disk_commit` (4 KiB write that must reach the disk) | databases and editors hang on save |
+| `file_create` (create, write, delete a small file) | builds, installs and unpacking crawl |
+| `cached_read` (file that was in memory) | the program pushed your files out of memory |
+| `compute` (fixed calculation) | everything takes longer; can also get *faster*, because a busy CPU may clock higher than an idle one |
+| `memory_copy` (8 MiB) | memory bandwidth is used up |
+| `wakeup` (how late a sleeping thread wakes) | input, audio and video stutter |
+
+Each probe reports the average and the slowest 1%. Latencies differ by factors rather than amounts, so they are compared as ratios of their geometric means. The probes wait for one operation to finish before starting the next, so very long stalls are counted once and somewhat understated.
+
+**Something that is always on**, such as an antivirus, sync client or service, cannot be started and stopped by fsbench. Measure both states by hand and merge them:
+
+```bash
+fsbench impact -t /data --name off --json off.json     # with the service stopped
+fsbench impact -t /data --name on --json on.json       # with the service running
+fsbench report off.json=off on.json=on --html service.html
+```
+
+**Checking the method on your machine:** compare idle with a program that does nothing. Nearly every row should be *not significant* (about 1 in 20 is expected by chance).
+
+```bash
+fsbench impact -t /data -- sleep 1000
+```
 
 ## Functional tests
 
@@ -114,6 +226,7 @@ Each test reports **PASS**, **FAIL**, **N/A** (the filesystem or OS doesn't offe
 | `ops` | **rename**: same/cross dir, overwrite, *atomic replace under a concurrent reader*, no-replace, exchange, directories, invalid directory renames, open files, self-rename. **move**: same filesystem, cross-device (copy+delete fallback). **copy**: every method (read/write, direct, kernel `copy_file_range`/`CopyFileEx`, mmap, `std::filesystem`), reflink/block clone, overwrite options, copy onto itself, metadata preservation, recursive tree copy, 256 MiB integrity. **delete**: files, open files (POSIX vs delete-pending), read-only files, mapped files, trees |
 | `links` | hard links (basic, 1 000 per file, restrictions, same-inode rename), symlinks to files/directories, dangling, loops, relative links moved with their targets, long targets |
 | `features` | sparse files + SEEK_HOLE/allocated ranges, hole punching, preallocation, xattrs (Linux) / alternate data streams (Windows) incl. size/count limits, byte-range locks, change notification (inotify / ReadDirectoryChangesW), volume info |
+| `apps` | accounting of launched programs against children with exactly known I/O and CPU use: direct, grandchild, background; exit codes; stopping |
 | `concurrency` | parallel writers, interleaved stripes of one file, O_APPEND atomicity, exclusive-create race, mkdir race, rename race, torn-read detection |
 
 ## Benchmarks
@@ -197,6 +310,7 @@ A single benchmark run can be thrown off by write-back, SSD caches, CPU frequenc
 | Rename-replace | `rename(2)` / `renameat2` | `FileRenameInfoEx` with POSIX semantics, falling back to `MoveFileExW` |
 | Long paths | up to `PATH_MAX` (4096) | `\\?\` paths internally; `std::filesystem` needs `LongPathsEnabled` |
 | Symlinks | always | need Developer Mode or an elevated prompt (otherwise SKIP) |
+| Program accounting | child subreaper, `wait4`, `/proc/PID/io`, `/proc/pressure` | job objects, performance counters |
 
 - On Linux, `metadata/readonly_enforced` is skipped when running as root, because root bypasses permission checks.
 - `sync_filesystem` (used by tree benchmarks) is `syncfs` on Linux. On Windows it needs administrator rights to flush the volume; without them the result is marked "no fs-wide sync available".
@@ -210,6 +324,10 @@ src/
   platform_linux.cpp  Linux implementation
   platform_windows.cpp Windows implementation
   platform_common.cpp portable helpers + error classification
+  app.*               the app and impact commands: runs, sampling, probes
+  proc.hpp            starting and tracking process trees, disk and system counters
+  proc_linux.cpp, proc_windows.cpp  implementations
+  version.hpp         the version number
   framework.*         registry, round-robin runner, contexts, CHECK macros, run aggregation
   stats.*             descriptive statistics, Student t, Welch test, Spearman trend
   report.*            console output, JSON / CSV / Markdown writers, run log
@@ -242,6 +360,11 @@ FSB_BENCH(io, my_bench, "description") {
 The runner calls a benchmark once per round. Results are grouped across rounds by category, name and params, so keep `params` free of values that change from run to run.
 
 Drop the file in `src/tests/` or `src/bench/`. Both build scripts pick it up automatically.
+
+### Making a release
+
+Set the version in `src/version.hpp`, add a section for it to `CHANGELOG.md`, merge, and push a tag `v<version>`. The workflow in `.github/workflows/release.yml` builds and tests the packages for every platform and publishes them as a GitHub release with that changelog section as its text.
+
 ## License
 
 AGPL-3.0, see [LICENSE](LICENSE).

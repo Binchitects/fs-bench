@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# A newer dry run replaces an older one; releases are never cancelled.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   version:
     runs-on: ubuntu-24.04
@@ -83,7 +88,8 @@ jobs:
               echo "::error::the C runtime is not linked statically"; exit 1
             fi
           else
-            file dist/fsbench-linux-* | tee /dev/stderr | grep -q "statically linked"
+            file dist/fsbench-linux-*
+            file dist/fsbench-linux-* | grep -q "statically linked"
           fi
 
       - name: Test the packaged binary
@@ -97,7 +103,9 @@ jobs:
             bin="$(find unpacked -name fsbench -type f -perm -u+x)"
           fi
           find unpacked -type f
-          "$bin" --version | tee /dev/stderr | grep -q "^fsbench ${{ needs.version.outputs.version }} "
+          reported="$("$bin" --version)"
+          echo "$reported"
+          [[ "$reported" == "fsbench ${{ needs.version.outputs.version }} "* ]]
           "$bin" test -t "$RUNNER_TEMP/fsb" --no-color
           "$bin" app -t "$RUNNER_TEMP/fsb" -r 2 --no-color -- "$bin" --version
 
