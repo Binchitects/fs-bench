@@ -24,6 +24,14 @@ FSB_TEST(names, unicode, "Unicode names in many scripts round-trip byte-exact th
         auto ec = capture_error([&] { write_file(ctx.path(n), n); });
         CHECK_MSG(!ec, "cannot create '", n, "': ", ec.message());
     }
+    // Some filesystems (APFS, HFS+) treat the two spellings of café as one name, like letter case
+    // elsewhere. Both must then lead to what was written last.
+    const bool one_name = fs::equivalent(ctx.path(names[0]), ctx.path(names[1]));
+    if (one_name) {
+        CHECK(read_file(ctx.path(names[0])) == names[1]);
+        CHECK(read_file(ctx.path(names[1])) == names[1]);
+        write_file(ctx.path(names[0]), names[0]);
+    }
     auto listed = list_names(ctx.root);
     for (auto& n : names) {
         if (!listed.count(n)) {
@@ -33,10 +41,9 @@ FSB_TEST(names, unicode, "Unicode names in many scripts round-trip byte-exact th
         }
         CHECK_MSG(read_file(ctx.path(n)) == n, "content mismatch for '", n, "'");
     }
-    // Precomposed and decomposed café are distinct names unless the fs normalizes.
-    ctx.feature("Unicode normalization", listed.size() == names.size() && !normalized ? "none (byte-exact)"
-                                                                                       : "normalizing");
-    CHECK_MSG(listed.size() + 1 >= names.size(), "lost entries: created ", names.size(), ", listed ", listed.size());
+    ctx.feature("Unicode normalization", one_name ? (listed.count(names[0]) ? "ignored in comparisons, name kept" : "normalizing")
+                                         : listed.size() == names.size() && !normalized ? "none (byte-exact)" : "normalizing");
+    CHECK_MSG(listed.size() + (one_name ? 1 : 0) == names.size(), "lost entries: created ", names.size(), ", listed ", listed.size());
 }
 
 FSB_TEST(names, special_chars, "names with spaces, dots, shell metacharacters and leading dashes") {
