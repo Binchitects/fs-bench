@@ -228,7 +228,7 @@ private:
             if (ev.fflags & NOTE_FORK)
                 for (pid_t c : list_pids(PROC_PPID_ONLY, pid)) add(c);
             if (ev.fflags & NOTE_EXIT)
-                if (Member* m = find(pid)) read_last(*m, 1000000);
+                if (Member* m = find(pid)) read_last(*m, 200000);
         }
     }
 
