@@ -341,18 +341,21 @@ FsInfo fs_info(const fs::path& p) {
     info.free_inodes = s.f_ffree;
     if (long n = ::pathconf(p.c_str(), _PC_NAME_MAX); n > 0) info.max_name_len = static_cast<uint64_t>(n);
     info.features.push_back(s.f_flags & MNT_RDONLY ? "ro" : "rw");
-    for (auto [flag, name] : {std::pair<uint32_t, const char*>{MNT_LOCAL, "local"},
-                              {MNT_JOURNALED, "journaled"},
-                              {MNT_ROOTFS, "root"},
-                              {MNT_SYNCHRONOUS, "sync"},
-                              {MNT_ASYNC, "async"},
-                              {MNT_NOATIME, "noatime"},
-                              {MNT_NOSUID, "nosuid"},
-                              {MNT_NOEXEC, "noexec"},
-                              {MNT_NODEV, "nodev"},
-                              {MNT_CPROTECT, "protected"},
-                              {MNT_QUARANTINE, "quarantine"},
-                              {MNT_DONTBROWSE, "nobrowse"}})
+    static const std::pair<uint32_t, const char*> kFlags[] = {
+        {MNT_LOCAL, "local"},
+        {MNT_JOURNALED, "journaled"},
+        {MNT_ROOTFS, "root"},
+        {MNT_SYNCHRONOUS, "sync"},
+        {MNT_ASYNC, "async"},
+        {MNT_NOATIME, "noatime"},
+        {MNT_NOSUID, "nosuid"},
+        {MNT_NOEXEC, "noexec"},
+        {MNT_NODEV, "nodev"},
+        {MNT_CPROTECT, "protected"},
+        {MNT_QUARANTINE, "quarantine"},
+        {MNT_DONTBROWSE, "nobrowse"},
+    };
+    for (auto [flag, name] : kFlags)
         if (s.f_flags & flag) info.features.push_back(name);
     // What the volume can do, as far as it says so itself.
     struct {

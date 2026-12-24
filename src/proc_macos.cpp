@@ -23,6 +23,7 @@
 #include <signal.h>
 #include <sys/event.h>
 #include <sys/mount.h>
+#include <sys/proc.h>
 #include <sys/proc_info.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
