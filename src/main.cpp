@@ -72,8 +72,8 @@ Options:
 
 Programs (app, impact):
   -c, --cmd NAME=COMMAND   a shell command to measure under this name; repeat to compare,
-                           the first one is the baseline. For a single program without a
-                           shell, put it last after "--" instead
+                           app compares with the first one, impact with the idle state.
+                           For a single program without a shell, put it last after "--"
       --pid PID            app: observe a running process (needs --duration)
       --duration TIME      app: stop the program after this time (default: let it finish)
                            impact: length of each measurement (default 5s)
