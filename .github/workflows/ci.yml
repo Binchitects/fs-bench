@@ -2,7 +2,7 @@ name: build-and-test
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -41,8 +41,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         suite: [functional, benchmarks, programs]
+        include:
+          - { os: macos-latest, suite: all }  # one after the other: Mac runners are scarce
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -66,13 +68,13 @@ jobs:
           fi
 
       - name: Functional tests
-        if: matrix.suite == 'functional'
+        if: matrix.suite == 'functional' || matrix.suite == 'all'
         run: |
           "$FSB" --version
           "$FSB" test -t "$DIR" --profile quick --no-color --json test-results.json --md test-report.md
 
       - name: Smoke benchmark (2 rounds, so the statistics path runs)
-        if: matrix.suite == 'benchmarks'
+        if: matrix.suite == 'benchmarks' || matrix.suite == 'all'
         run: |
           "$FSB" bench -t "$DIR" --profile quick --repeat 2 --file-size 128M --duration 0.5s --files 1000 \
             --tree-files 300 --no-color --json bench-results.json --md bench-report.md --html bench-report.html \
@@ -80,7 +82,7 @@ jobs:
           "$FSB" report bench-results.json=first bench-runs.jsonl=second --no-color --html merged-report.html
 
       - name: Program cost and impact
-        if: matrix.suite == 'programs'
+        if: matrix.suite == 'programs' || matrix.suite == 'all'
         run: |
           "$FSB" app -t "$DIR" -r 3 --no-color --json app-results.json --md app-report.md --html app-report.html \
             -c "eight=\"$FSB\" selftest-helper write \"$DIR/a.bin\" 8" \
