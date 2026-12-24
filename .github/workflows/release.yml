@@ -54,6 +54,8 @@ jobs:
           - { runner: ubuntu-24.04-arm, os: linux, arch: arm64 }
           - { runner: windows-latest, os: windows, arch: x64, platform: "-A x64", machine: x86-64 }
           - { runner: windows-11-arm, os: windows, arch: arm64, platform: "-A ARM64", machine: ARM64 }
+          # One file for Apple silicon and Intel
+          - { runner: macos-15, os: macos, arch: universal, platform: "-DCMAKE_OSX_ARCHITECTURES='arm64;x86_64'" }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -73,6 +75,10 @@ jobs:
             (cd build && cpack -C Release -G ZIP)
             cp build/Release/fsbench.exe dist/fsbench-windows-${{ matrix.arch }}.exe
             cp build/*.zip dist/
+          elif [ "$RUNNER_OS" = macOS ]; then
+            (cd build && cpack -G TGZ)
+            cp build/fsbench dist/fsbench-macos-${{ matrix.arch }}
+            cp build/*.tar.gz dist/
           else
             command -v rpmbuild > /dev/null || { sudo apt-get update -q && sudo apt-get install -yq rpm; }
             (cd build && cpack -G "TGZ;DEB;RPM")
@@ -88,6 +94,14 @@ jobs:
             file dist/*.exe | grep -iq "${{ matrix.machine }}"
             if grep -aiqE "(vcruntime|msvcp|ucrtbase|api-ms-win-crt)[a-z0-9_-]*\.dll" dist/*.exe; then
               echo "::error::the C runtime is not linked statically"; exit 1
+            fi
+          elif [ "$RUNNER_OS" = macOS ]; then
+            [[ " $(lipo -archs dist/fsbench-macos-universal) " == *" arm64 "* ]]
+            [[ " $(lipo -archs dist/fsbench-macos-universal) " == *" x86_64 "* ]]
+            codesign --verify --verbose dist/fsbench-macos-universal
+            otool -L dist/fsbench-macos-universal
+            if otool -L dist/fsbench-macos-universal | grep "^[[:space:]]" | grep -vE "^[[:space:]]+(/usr/lib/|/System/Library/)"; then
+              echo "::error::needs a library that is not part of macOS"; exit 1
             fi
           else
             file dist/fsbench-linux-*
@@ -152,8 +166,27 @@ jobs:
           # The packages are not signed, which recent Fedora versions insist on (see README).
           check fedora:latest "rpm -i --nosignature /dist/*.rpm && $installed && rpm -e fsbench"
 
+  # The macOS file is built on Apple silicon; its other half has to run on an Intel Mac.
+  macos-intel:
+    needs: [version, package]
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: package-macos-universal
+          path: dist
+      - name: Test on an Intel Mac
+        run: |
+          uname -m
+          mkdir -p "$RUNNER_TEMP/fsb"
+          bin=dist/fsbench-macos-universal
+          chmod +x "$bin"
+          [[ "$("$bin" --version)" == "fsbench ${{ needs.version.outputs.version }} "* ]]
+          "$bin" test -t "$RUNNER_TEMP/fsb" --no-color
+          "$bin" app -t "$RUNNER_TEMP/fsb" -r 2 --no-color -- "$bin" --version
+
   assemble:
-    needs: [package, linux-distributions]
+    needs: [package, linux-distributions, macos-intel]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v7
@@ -166,7 +199,7 @@ jobs:
           cd dist
           sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
           cat SHA256SUMS
-          test "$(ls | wc -l)" -eq 13
+          test "$(ls | wc -l)" -eq 15
       - uses: actions/upload-artifact@v6
         with:
           name: release-files

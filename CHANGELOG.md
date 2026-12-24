@@ -3,6 +3,18 @@
 All notable changes to fsbench. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - Unreleased
+
+### Added
+
+- macOS support (11 and later, Apple silicon and Intel in one file): all functional tests, benchmarks, `fsbench app`
+  and `fsbench impact`. The README lists what macOS does not report.
+
+### Changed
+
+- `fsbench app` counts the inodes in use rather than the free ones, which is right for filesystems that create inodes
+  on demand (XFS, APFS).
+
 ## [1.0.0] - 2026-12-24
 
 First release.

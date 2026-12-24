@@ -2,7 +2,7 @@
 
 **[Download](https://github.com/Binchitects/fs-bench/releases/latest)** · [Changelog](CHANGELOG.md)
 
-A single native C++20 binary for **Linux and Windows** (x64 and ARM64) that
+A single native C++20 binary for **Linux, Windows and macOS** (x64 and ARM64) that
 
 - **tests and benchmarks filesystems** (`fsbench test`, `fsbench bench`),
 - **measures what a program costs**: time, CPU, memory, bytes read and written, disk traffic, space used ([`fsbench app`](#what-does-a-program-cost-fsbench-app)),
@@ -28,6 +28,7 @@ Every [release](https://github.com/Binchitects/fs-bench/releases/latest) has rea
 | Debian, Ubuntu | `fsbench-<version>-linux-<arch>.deb` |
 | Fedora, RHEL, openSUSE | `fsbench-<version>-linux-<arch>.rpm` |
 | Windows 10 and later | `fsbench-windows-x64.exe`, `fsbench-windows-arm64.exe`: the program itself |
+| macOS 11 and later | `fsbench-macos-universal`: the program itself, for Apple silicon and Intel |
 | with documentation | `fsbench-<version>-<system>-<arch>.tar.gz` or `.zip` |
 
 ```bash
@@ -38,7 +39,11 @@ chmod +x fsbench
 
 The `.rpm` packages are not signed, and recent Fedora versions refuse unsigned packages. Check the download as described below, then install it with `sudo rpm -i --nosignature fsbench-*.rpm`, or use the plain program instead.
 
-The Windows programs are not code-signed, so SmartScreen may warn about a downloaded copy (*More info → Run anyway*). To check a download, compare it with `SHA256SUMS`, or ask GitHub to confirm that this repository's workflow built it:
+The Windows programs are not code-signed, so SmartScreen may warn about a downloaded copy (*More info → Run anyway*).
+
+The macOS program is not notarized by Apple. macOS blocks such a program if a browser downloaded it, but not if `curl` did. After checking the download, you can allow it with `xattr -d com.apple.quarantine fsbench-macos-universal`.
+
+To check a download, compare it with `SHA256SUMS`, or ask GitHub to confirm that this repository's workflow built it:
 
 ```bash
 gh attestation verify fsbench --repo Binchitects/fs-bench
@@ -48,7 +53,7 @@ gh attestation verify fsbench --repo Binchitects/fs-bench
 
 Requires a C++20 compiler (GCC ≥ 11, Clang ≥ 14, or MSVC 2019 16.10+ / 2022). CMake is optional.
 
-**Linux**
+**Linux and macOS** (on a Mac with the Xcode command line tools: `xcode-select --install`)
 ```bash
 ./build.sh            # CMake if installed, otherwise g++ directly → build/fsbench
 ```
@@ -68,7 +73,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config R
 zig c++ -target x86_64-windows-gnu -std=c++20 -O2 -Isrc src/*.cpp src/tests/*.cpp src/bench/*.cpp -ladvapi32 -lwinmm -o build-win/fsbench.exe
 ```
 
-The GitHub Actions workflow in `.github/workflows/ci.yml` builds and runs the suite on Ubuntu and Windows (MSVC, NTFS).
+The GitHub Actions workflow in `.github/workflows/ci.yml` builds and runs the suite on Ubuntu, Windows (MSVC, NTFS) and macOS (APFS).
 
 ## Usage
 
@@ -162,9 +167,9 @@ fsbench app -c "old=./old" -c "new=./new" -r 10 --fail-if-worse 10
 | Group | What is measured |
 |---|---|
 | `app/time` | wall clock, CPU time in the program and in the kernel, time to flush what it left in memory |
-| `app/cpu` | average cores used, context switches (Linux) |
+| `app/cpu` | average cores used, context switches (Linux, macOS) |
 | `app/memory` | peak memory of all its processes together, page faults |
-| `app/io` | bytes and calls it read and wrote; on Linux also how much of that reached the storage layer |
+| `app/io` | bytes and calls it read and wrote; on Linux also how much of that reached the storage layer. On macOS only bytes read from the disk and file data written |
 | `app/disk` | traffic, requests and busy time of the whole disk, including the final flush |
 | `app/files` | space and inodes used, and with `--tree DIR` the files and bytes added there |
 | `app/system` | CPU used by others, drop in available memory, and on Linux the time tasks spent waiting for CPU, I/O and memory |
@@ -173,10 +178,11 @@ fsbench app -c "old=./old" -c "new=./new" -r 10 --fail-if-worse 10
 - **Everything is a cost**, so *better* means less. A faster program that uses more CPU is better in one row and worse in another. Decide which rows matter to you.
 - `app/disk`, `app/files` and `app/system` see the **whole machine**. fsbench reports how busy the disk is before it starts; on a busy system trust `app/io` first.
 - Services started through a daemon that was already running (Docker, systemd, a database server) do their work outside the program's process tree. Use `--pid` for the daemon, or `fsbench impact`.
+- **macOS has no complete accounting of a process tree.** CPU time, page faults and peak memory are exact for every process that its parent waits for. Disk reads and writes have to be read from each process before it is gone. fsbench follows the kernel's fork and exit events to do that, but a child that lives for only a few milliseconds can be missed. When that happens the result says so (*at least this much*). A process that detaches itself into another process group within that time can be missed without a note. macOS also reports no read and write calls, no busy time of the disk and no pressure figures, so those rows are absent.
 - On Linux, data moved with `splice`, `mmap` or `io_uring` does not pass through read and write calls. It is missing from *read/written by the program* but included in *fetched from/sent to storage*.
 - Windows counts CPU time in steps of about 15.6 ms, so the CPU figures of very short programs are coarse there.
 - On Windows, *read/written by the program* covers files, pipes and devices alike.
-- Programs run in the background with no input. Their output is discarded unless you pass `--show-output`. `--cold` empties the page cache before every run (Linux, root).
+- Programs run in the background with no input. Their output is discarded unless you pass `--show-output`. `--cold` empties the page cache before every run (Linux and macOS, root).
 
 ## What does it do to everything else? `fsbench impact`
 
@@ -228,7 +234,7 @@ Each test reports **PASS**, **FAIL**, **N/A** (the filesystem or OS doesn't offe
 | `names` | Unicode in 10 scripts incl. emoji and NFC/NFD, special characters, Windows-reserved characters, DOS device names, max name length (ASCII / 2-byte / 4-byte chars), case sensitivity and preservation, case-only rename |
 | `ops` | **rename**: same/cross dir, overwrite, *atomic replace under a concurrent reader*, no-replace, exchange, directories, invalid directory renames, open files, self-rename. **move**: same filesystem, cross-device (copy+delete fallback). **copy**: every method (read/write, direct, kernel `copy_file_range`/`CopyFileEx`, mmap, `std::filesystem`), reflink/block clone, overwrite options, copy onto itself, metadata preservation, recursive tree copy, 256 MiB integrity. **delete**: files, open files (POSIX vs delete-pending), read-only files, mapped files, trees |
 | `links` | hard links (basic, 1 000 per file, restrictions, same-inode rename), symlinks to files/directories, dangling, loops, relative links moved with their targets, long targets |
-| `features` | sparse files + SEEK_HOLE/allocated ranges, hole punching, preallocation, xattrs (Linux) / alternate data streams (Windows) incl. size/count limits, byte-range locks, change notification (inotify / ReadDirectoryChangesW), volume info |
+| `features` | sparse files + SEEK_HOLE/allocated ranges, hole punching, preallocation, xattrs (Linux, macOS) / alternate data streams (Windows) incl. size/count limits, byte-range locks, change notification (inotify / kqueue / ReadDirectoryChangesW), volume info |
 | `apps` | accounting of launched programs against children with exactly known I/O and CPU use: direct, grandchild, background; exit codes; stopping |
 | `concurrency` | parallel writers, interleaved stripes of one file, O_APPEND atomicity, exclusive-create race, mkdir race, rename race, torn-read detection |
 
@@ -252,7 +258,7 @@ Each test reports **PASS**, **FAIL**, **N/A** (the filesystem or OS doesn't offe
 | | `file_size_sweep` | create+write, read and delete of many files at 1K, 4K, 16K, 64K and 256K |
 | | `dir_scaling` | create / stat / delete in directories already holding 100 … N entries |
 | | `lookup` | stat of existing and missing names, open of missing names, stat 16 levels deep |
-| | `xattr_ops` | xattr (Linux) / alternate data stream (Windows) set, get, list, remove |
+| | `xattr_ops` | xattr (Linux, macOS) / alternate data stream (Windows) set, get, list, remove |
 | | `locks` | byte-range lock + unlock, uncontended and 4 threads on disjoint ranges |
 | | `mkdir_rmdir`, `links`, `parallel_create`, `tree_walk` | directory ops, hard/symlink creation, shared-dir vs per-thread-dir contention, deep tree traversal |
 | `ops` | `copy_file` | one large file copied with every method incl. reflink (cold source, destination fsync included) |
@@ -296,27 +302,29 @@ A single benchmark run can be thrown off by write-back, SSD caches, CPU frequenc
 ### Reading the numbers
 
 - **Buffered vs direct**: `--io-modes buffered,direct` (the default) runs both. *Direct* (`O_DIRECT` / `FILE_FLAG_NO_BUFFERING`) bypasses the page cache and shows what the filesystem and device actually deliver. *Buffered* is what normal applications see.
-- **Cache**: before cold buffered reads, the suite evicts the file from the page cache (`posix_fadvise(DONTNEED)` on Linux; on Windows it opens a non-cached handle, which purges cached data for most files). Random buffered reads warm the cache as they run, and the result is labelled accordingly. Use a data size larger than RAM, or direct mode, for device-bound numbers.
+- **Cache**: before cold buffered reads, the suite evicts the file from the page cache (`posix_fadvise(DONTNEED)` on Linux; `msync(MS_INVALIDATE)` on macOS; on Windows it opens a non-cached handle, which purges cached data for most files). Random buffered reads warm the cache as they run, and the result is labelled accordingly. Use a data size larger than RAM, or direct mode, for device-bound numbers.
 - **Durability**: writes include a final fsync in their timing, so buffered results aren't just memory copies.
 - Run benchmarks on an otherwise idle system. The report shows how much CPU other processes used; above about 10% expect noisy numbers.
 - A wide confidence interval or a high CV means the difference between two numbers may not be real. Add rounds (`-r 10`) or quiet the system before drawing conclusions, and rely on the comparison verdict rather than eyeballing means.
 
 ## Platform notes
 
-| Topic | Linux | Windows |
-|---|---|---|
-| Direct I/O | `O_DIRECT` (4 KiB alignment, or `STATX_DIOALIGN`) | `FILE_FLAG_NO_BUFFERING` |
-| Kernel copy | `copy_file_range` → `sendfile` fallback | `CopyFileExW` |
-| Reflink | `FICLONE` (btrfs, XFS, bcachefs, …) | `FSCTL_DUPLICATE_EXTENTS_TO_FILE` (ReFS / Dev Drive) |
-| Extended attributes | `user.*` xattrs | NTFS alternate data streams |
-| Locks | OFD byte-range locks (per handle) | `LockFileEx` |
-| Rename-replace | `rename(2)` / `renameat2` | `FileRenameInfoEx` with POSIX semantics, falling back to `MoveFileExW` |
-| Long paths | up to `PATH_MAX` (4096) | `\\?\` paths internally; `std::filesystem` needs `LongPathsEnabled` |
-| Symlinks | always | need Developer Mode or an elevated prompt (otherwise SKIP) |
-| Program accounting | child subreaper, `wait4`, `/proc/PID/io`, `/proc/pressure` | job objects, performance counters |
+| Topic | Linux | Windows | macOS |
+|---|---|---|---|
+| Direct I/O | `O_DIRECT` (4 KiB alignment, or `STATX_DIOALIGN`) | `FILE_FLAG_NO_BUFFERING` | `F_NOCACHE`: bypasses the cache, except for data that is already in it |
+| Kernel copy | `copy_file_range` → `sendfile` fallback | `CopyFileExW` | `copyfile()`, the system's copy routine (there is no in-kernel copy) |
+| Reflink | `FICLONE` (btrfs, XFS, bcachefs, …) | `FSCTL_DUPLICATE_EXTENTS_TO_FILE` (ReFS / Dev Drive) | `clonefile()` (APFS) |
+| Extended attributes | `user.*` xattrs | NTFS alternate data streams | xattrs |
+| Locks | OFD byte-range locks (per handle) | `LockFileEx` | OFD byte-range locks (per handle) |
+| Rename-replace | `rename(2)` / `renameat2` | `FileRenameInfoEx` with POSIX semantics, falling back to `MoveFileExW` | `rename(2)` / `renamex_np` |
+| Long paths | up to `PATH_MAX` (4096) | `\\?\` paths internally; `std::filesystem` needs `LongPathsEnabled` | up to `PATH_MAX` (1024) |
+| Symlinks | always | need Developer Mode or an elevated prompt (otherwise SKIP) | always |
+| Program accounting | child subreaper, `wait4`, `/proc/PID/io`, `/proc/pressure` | job objects, performance counters | `wait4`, `proc_pid_rusage`, fork and exit events (kqueue) |
+| Durable sync | `fsync`, `fdatasync` | `FlushFileBuffers` | `F_FULLFSYNC`, because `fsync` leaves data in the drive's cache |
 
-- On Linux, `metadata/readonly_enforced` is skipped when running as root, because root bypasses permission checks.
-- `sync_filesystem` (used by tree benchmarks) is `syncfs` on Linux. On Windows it needs administrator rights to flush the volume; without them the result is marked "no fs-wide sync available".
+- On macOS, `O_SYNC` and `O_DSYNC` writes do not flush the drive's cache, so the `latency/sync_write` cases with these flags are faster but less durable than the ones that call fsync.
+- On Linux and macOS, `metadata/readonly_enforced` is skipped when running as root, because root bypasses permission checks.
+- `sync_filesystem` (used by tree benchmarks) is `syncfs` on Linux and `sync_volume_np` on macOS. On Windows it needs administrator rights to flush the volume; without them the result is marked "no fs-wide sync available".
 
 ## Project layout
 
@@ -324,12 +332,14 @@ A single benchmark run can be thrown off by write-back, SSD caches, CPU frequenc
 src/
   common.*            timing, RNG, hashing, latency statistics, formatting
   platform.hpp        OS abstraction (File, stat, xattr, copy, rename, fs info …)
+  platform_posix.cpp  what Linux and macOS share
   platform_linux.cpp  Linux implementation
+  platform_macos.cpp  macOS implementation
   platform_windows.cpp Windows implementation
   platform_common.cpp portable helpers + error classification
   app.*               the app and impact commands: runs, sampling, probes
   proc.hpp            starting and tracking process trees, disk and system counters
-  proc_linux.cpp, proc_windows.cpp  implementations
+  proc_posix.cpp, proc_linux.cpp, proc_macos.cpp, proc_windows.cpp  implementations
   version.hpp         the version number
   framework.*         registry, round-robin runner, contexts, CHECK macros, run aggregation
   stats.*             descriptive statistics, Student t, Welch test, Spearman trend
