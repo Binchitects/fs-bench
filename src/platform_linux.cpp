@@ -735,6 +735,7 @@ ErrKind classify(const std::error_code& ec) {
 
 void platform_init() {}
 
+fs::path verbatim_path(const fs::path& p) { return p; }
 const char* platform_name() { return "linux"; }
 
 }  // namespace fsb::plat

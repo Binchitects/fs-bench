@@ -22,48 +22,80 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel
 
-      - name: Locate binary
-        shell: bash
-        run: |
-          if [ -f build/Release/fsbench.exe ]; then echo "FSB=build/Release/fsbench.exe" >> "$GITHUB_ENV";
-          else echo "FSB=build/fsbench" >> "$GITHUB_ENV"; fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: fsbench-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            build/fsbench
+            build/Release/fsbench.exe
 
-      - name: Functional tests
+  # Independent checks, each on a machine of its own so that they don't disturb each other's timings.
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        suite: [functional, benchmarks, programs]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
         shell: bash
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: fsbench-${{ matrix.os }}
+
+      - name: Prepare
         run: |
           mkdir -p "$RUNNER_TEMP/fsb"
-          "$FSB" test -t "$RUNNER_TEMP/fsb" --profile quick --no-color --json test-results.json --md test-report.md
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "FSB=$(cygpath -m "$(find "$PWD" -name fsbench.exe | head -n 1)")" >> "$GITHUB_ENV"
+            echo "DIR=$(cygpath -m "$RUNNER_TEMP/fsb")" >> "$GITHUB_ENV"
+          else
+            bin="$(find "$PWD" -name fsbench -type f | head -n 1)"
+            chmod +x "$bin"
+            echo "FSB=$bin" >> "$GITHUB_ENV"
+            echo "DIR=$RUNNER_TEMP/fsb" >> "$GITHUB_ENV"
+          fi
+
+      - name: Functional tests
+        if: matrix.suite == 'functional'
+        run: |
+          "$FSB" --version
+          "$FSB" test -t "$DIR" --profile quick --no-color --json test-results.json --md test-report.md
 
       - name: Smoke benchmark (2 rounds, so the statistics path runs)
-        shell: bash
+        if: matrix.suite == 'benchmarks'
         run: |
-          "$FSB" bench -t "$RUNNER_TEMP/fsb" --profile quick --repeat 2 --file-size 128M --duration 0.5s --files 1000 \
+          "$FSB" bench -t "$DIR" --profile quick --repeat 2 --file-size 128M --duration 0.5s --files 1000 \
             --tree-files 300 --no-color --json bench-results.json --md bench-report.md --html bench-report.html \
             --csv bench.csv --log bench-runs.jsonl
+          "$FSB" report bench-results.json=first bench-runs.jsonl=second --no-color --html merged-report.html
 
       - name: Program cost and impact
-        shell: bash
+        if: matrix.suite == 'programs'
         run: |
-          FSB="$PWD/$FSB"
-          "$FSB" --version
-          "$FSB" app -t "$RUNNER_TEMP/fsb" -r 3 --no-color -c "eight=\"$FSB\" selftest-helper write \"$RUNNER_TEMP/fsb/a.bin\" 8" \
-            -c "sixteen=\"$FSB\" selftest-helper write \"$RUNNER_TEMP/fsb/a.bin\" 16" \
-            --json app-results.json --md app-report.md --html app-report.html
-          "$FSB" impact -t "$RUNNER_TEMP/fsb" -r 3 --duration 1s --no-color --json impact-results.json --html impact-report.html \
+          "$FSB" app -t "$DIR" -r 3 --no-color --json app-results.json --md app-report.md --html app-report.html \
+            -c "eight=\"$FSB\" selftest-helper write \"$DIR/a.bin\" 8" \
+            -c "sixteen=\"$FSB\" selftest-helper write \"$DIR/a.bin\" 16"
+          "$FSB" impact -t "$DIR" -r 3 --duration 1s --no-color --json impact-results.json --html impact-report.html \
             -- "$FSB" selftest-helper spin 30
-
-      - name: Merge saved results
-        shell: bash
-        run: |
-          "$FSB" report bench-results.json=first bench-runs.jsonl=second --no-color --html merged-report.html
+          # Writing twice as much must be flagged, with exit code 3.
+          rc=0
+          "$FSB" report app-results.json --no-color --fail-if-worse 50 || rc=$?
+          test "$rc" -eq 3
+          # A failing program must fail the run, with exit code 1.
+          rc=0
+          "$FSB" app -t "$DIR" -r 1 --no-color -- "$FSB" selftest-helper exit 7 || rc=$?
+          test "$rc" -eq 1
 
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: fsbench-${{ matrix.os }}
+          name: results-${{ matrix.suite }}-${{ matrix.os }}
           path: |
-            build/fsbench
-            build/Release/fsbench.exe
             *-results.json
             *-report.md
             *-report.html

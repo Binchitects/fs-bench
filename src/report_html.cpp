@@ -87,6 +87,7 @@ svg { display: block; overflow: visible; }
 svg.mini { width: 132px; height: 24px; }
 svg.chart { width: 100%; height: auto; }
 svg text { fill: var(--muted); font-size: 10.5px; font-family: system-ui, sans-serif; }
+.fit { position: sticky; left: 16px; }
 .grid-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr)); gap: 16px; }
 .grid-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 470px), 1fr)); gap: 16px; margin-top: 16px; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
@@ -163,7 +164,7 @@ const fmtUnit = { "B/s": v => fmtBytes(v) + "/s", s: v => v === 0 ? "0 s" : fmtD
 const fmtVal = (v, u) => fmtUnit[u] ? fmtUnit[u](v) : fmtCount(v) + " ops/s";
 const fmtAxis = (v, u) => fmtUnit[u] ? fmtUnit[u](v) : fmtCount(v);
 const pct = (v, d = 1) => (v * 100).toFixed(d) + "%";
-const spct = v => v == null ? "up from 0" : (v >= 0 ? "+" : "") + v.toFixed(1) + "%";
+const spct = v => v == null ? "up from 0" : v >= 900 ? (1 + v / 100).toFixed(1) + "×" : (v >= 0 ? "+" : "") + v.toFixed(1) + "%";
 const pval = p => p == null ? "" : p < 0.001 ? "p < .001" : "p = " + p.toFixed(3).replace(/^0/, "");
 
 // ---- data model
@@ -240,7 +241,11 @@ function rebin(hist, total, perDecade = 12) {
 }
 
 // ---- SVG charts
-function niceTicks(lo, hi, n = 5) {
+function niceTicks(lo, hi, n = 5, bytes = false) {
+  if (bytes) {  // round numbers of KiB, MiB, ...
+    const k = 1024 ** Math.max(0, Math.floor(Math.log2(Math.max(1, Math.abs(hi))) / 10));
+    return niceTicks(lo / k, hi / k, n).map(v => v * k);
+  }
   if (!(hi > lo)) { hi = lo + (lo ? Math.abs(lo) * 0.1 : 1); }
   const span = hi - lo, step0 = span / n, mag = 10 ** Math.floor(Math.log10(step0));
   const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => span / s <= n) || 10 * mag;
@@ -250,7 +255,7 @@ function niceTicks(lo, hi, n = 5) {
 }
 // series: [{color, points: [[x, y]], dots, step, dash, width}]
 function chart({ series, w = 560, h = 210, logX = false, xFmt = v => v, yFmt = v => v, xLabel = "", yZero = true,
-                 bands = [], hlines = [], vlines = [], logTail = false, xInt = false }) {
+                 bands = [], hlines = [], vlines = [], logTail = false, xInt = false, yBytes = false }) {
   const m = { l: 70, r: 14, t: 10, b: xLabel ? 36 : 24 };
   const pts = series.flatMap(s => s.points);
   if (!pts.length) return `<p class="muted">no data</p>`;
@@ -265,7 +270,7 @@ function chart({ series, w = 560, h = 210, logX = false, xFmt = v => v, yFmt = v
   const Xt = t => m.l + (t - x0) / (x1 - x0) * (w - m.l - m.r);
   const Y = y => h - m.b - (y - y0) / (y1 - y0) * (h - m.t - m.b);
   let s = `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img">`;
-  for (const t of niceTicks(y0, y1, 4)) {
+  for (const t of niceTicks(y0, y1, 4, yBytes)) {
     if (t < y0 || t > y1) continue;
     s += `<line x1="${m.l}" x2="${w - m.r}" y1="${Y(t)}" y2="${Y(t)}" stroke="var(--grid)"/>`;
     s += `<text x="${m.l - 6}" y="${Y(t) + 3.5}" text-anchor="end">${esc(yFmt(t))}</text>`;
@@ -390,7 +395,7 @@ function benchSection() {
   let s = `<h2>${programs ? "Results" : "Benchmarks"}</h2><nav class="cats">${cats.map(c => `<a href="#cat-${esc(c)}">${esc(c)}</a>`).join("")}</nav>
     <div class="toolbar"><input type="search" id="q" placeholder="${programs ? "Filter metrics, e.g. disk" : "Filter benchmarks, e.g. rand_read direct"}"><label><input type="checkbox" id="noisy"> only noisy / unstable</label></div>`;
   const head = multi
-    ? `<tr><th>${programs ? "Metric" : "Params"}</th>${targets.map((t, i) => `<th class="num"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color(i)}"></i> ${esc(labelOf(t))}</th><th>runs</th>`).join("")}${targets.slice(1).map(t => `<th>${esc(labelOf(t))} vs ${esc(labelOf(targets[0]))}</th>`).join("")}</tr>`
+    ? `<tr><th>${programs ? "Metric" : "Params"}</th>${targets.map((t, i) => `<th class="num"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color(i)}"></i> ${esc(labelOf(t))}</th><th>${i ? "vs " + esc(labelOf(targets[0])) : "runs"}</th>`).join("")}</tr>`
     : `<tr><th>${programs ? "Metric" : "Params"}</th><th class="num">Mean</th><th class="num">95% CI</th><th class="num">CV</th><th>Runs (dots) · CI · mean</th><th>Over time</th><th class="num">p50</th><th class="num">p99</th><th>Stability</th></tr>`;
   for (const c of cats) {
     s += `<h3 id="cat-${esc(c)}">${esc(c)}</h3><div class="card scroll"><table class="bench">${head}`;
@@ -424,11 +429,9 @@ function rowHtml(g, r, ri) {
     if (!a) { cells += `<td class="num muted">–</td><td></td>`; return; }
     if (!a.values.length) { cells += `<td class="num"><span class="badge b-error">error</span></td><td></td>`; return; }
     const s = a.stats;
-    cells += `<td class="num"><b>${fmtVal(s.mean, a.unit)}</b><br><span class="muted">${s.n > 1 ? ciPct(s) + " · CV " + pct(s.cv) : "1 run"}</span></td><td>${strip(a, dom, i)}</td>`;
-  });
-  targets.slice(1).forEach(t => {
-    const c = cmpOf[r.key + "@" + t];
-    cells += c ? `<td><span class="badge b-${verdictClass(c.verdict)}">${spct(c.diff_pct)} ${verdictShort(c.verdict)}</span> <span class="muted">${pval(c.verdict === "insufficient runs" ? null : c.p)}</span></td>` : `<td class="muted">–</td>`;
+    cells += `<td class="num"><b>${fmtVal(s.mean, a.unit)}</b><br><span class="muted">${s.n > 1 ? ciPct(s) + " · CV " + pct(s.cv) : "1 run"}</span></td>`;
+    const c = i && cmpOf[r.key + "@" + t];
+    cells += `<td>${strip(a, dom, i)}${c ? `<br><span class="badge b-${verdictClass(c.verdict)}">${spct(c.diff_pct)} ${verdictShort(c.verdict)}</span> <span class="muted">${pval(c.verdict === "insufficient runs" ? null : c.p)}</span>` : ""}</td>`;
   });
   return `<tr ${attrs}><td class="p">${esc(r.params)}</td>${cells}</tr>`;
 }
@@ -461,7 +464,7 @@ function detailHtml(g, r) {
   });
   const bands = as.filter(([, , a]) => a.stats.n > 1).map(([, i, a]) => ({ y0: a.stats.ci95_lo, y1: a.stats.ci95_hi, color: color(i) }));
   const hl = as.map(([, i, a]) => ({ y: a.stats.mean, color: color(i) }));
-  panels.push(`<div class="panel"><h4>Value per round · mean (dashed) · 95% CI (band)</h4>${chart({ series, bands, hlines: hl, yZero: false, xInt: true, xFmt: v => "r" + v, yFmt: v => fmtAxis(v, u), xLabel: "round" })}
+  panels.push(`<div class="panel"><h4>Value per round · mean (dashed) · 95% CI (band)</h4>${chart({ series, bands, hlines: hl, yZero: false, xInt: true, yBytes: u[0] === "B", xFmt: v => "r" + v, yFmt: v => fmtAxis(v, u), xLabel: "round" })}
     ${multi ? legend(as.map(([t, i]) => [color(i), labelOf(t)])) : ""}<p class="note">Red dots lie outside Tukey's fences (1.5 × IQR). A steady slope across rounds points to drift (thermal throttling, cache filling, background work).</p></div>`);
   // timeline
   const tl = as.filter(([, , a]) => a.timeline && a.timeline.values.length > 1);
@@ -469,7 +472,7 @@ function detailHtml(g, r) {
     const own = tl[0][2].timeline.unit, tu = own || (u === "B/s" ? "B/s" : "ops");
     panels.push(`<div class="panel"><h4>${own ? "Over time in" : "Rate during"} the median run (${+(tl[0][2].timeline.interval_s * 1000).toFixed(1)} ms intervals)</h4>${chart({
       series: tl.map(([, i, a]) => ({ color: color(i), points: a.timeline.values.map((v, k) => [(k + 1) * a.timeline.interval_s, v]) })),
-      xFmt: v => v.toFixed(v < 10 ? 1 : 0) + " s", yFmt: v => own ? fmtAxis(v, own) : tu === "B/s" ? fmtBytes(v) + "/s" : fmtCount(v) + "/s", xLabel: "elapsed" })}
+      xFmt: v => v.toFixed(v < 10 ? 1 : 0) + " s", yBytes: tu[0] === "B", yFmt: v => own ? fmtAxis(v, own) : tu === "B/s" ? fmtBytes(v) + "/s" : fmtCount(v) + "/s", xLabel: "elapsed" })}
       ${own ? (multi ? legend(tl.map(([t, i]) => [color(i), labelOf(t)])) : "") : `<p class="note">Dips and steps show write-back throttling, SLC-cache exhaustion or garbage collection that an average hides.</p>`}</div>`);
   }
   // latency
@@ -559,7 +562,9 @@ function roundsSection() {
   <p class="note">For every case with 3+ rounds, each round's value is divided by the case's median (inverted for durations, so positive always means faster). The column shows the median of these ratios over all cases, the middle half their interquartile range, and the last two columns count the cases in which the round was the fastest or the slowest.</p>`;
 }
 app.innerHTML = header() + tiles() + targetsTable() + benchSection() + roundsSection() + testsSection() + featuresSection() + methodSection();
-// expandable detail rows
+// expandable detail rows; as wide as the visible part of a table that scrolls sideways
+const fitDetails = () => document.querySelectorAll(".fit").forEach(f => { f.style.width = f.closest(".scroll").clientWidth - 32 + "px"; });
+window.addEventListener("resize", fitDetails);
 const byGroup = new Map(groups.map(g => [g.id, g]));
 app.addEventListener("click", e => {
   const tr = e.target.closest("tr.row");
@@ -569,8 +574,9 @@ app.addEventListener("click", e => {
   const g = byGroup.get(tr.dataset.g), r = g.rows[+tr.dataset.r];
   const d = document.createElement("tr");
   d.className = "detail";
-  d.innerHTML = `<td colspan="${tr.closest("table").rows[0].cells.length}">${detailHtml(g, r)}</td>`;
+  d.innerHTML = `<td colspan="${tr.closest("table").rows[0].cells.length}"><div class="fit">${detailHtml(g, r)}</div></td>`;
   tr.after(d);
+  fitDetails();
   tr.classList.add("open");
 });
 // filtering

@@ -916,6 +916,7 @@ void platform_init() {
     if (out != kInvalid && GetConsoleMode(out, &mode)) SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
 }
 
+fs::path verbatim_path(const fs::path& p) { return fs::path(long_path(p)); }
 const char* platform_name() { return "windows"; }
 
 }  // namespace fsb::plat

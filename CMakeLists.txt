@@ -21,7 +21,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(fsbench PRIVATE Threads::Threads)
 
 if(MSVC)
-  target_compile_options(fsbench PRIVATE /W4 /permissive- /utf-8 /EHsc /O2)
+  target_compile_options(fsbench PRIVATE /W4 /permissive- /utf-8 /EHsc /O2 /MP)
   target_compile_definitions(fsbench PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
   # longPathAware: paths past MAX_PATH work when the LongPathsEnabled registry value is set.
   target_sources(fsbench PRIVATE ${CMAKE_SOURCE_DIR}/src/fsbench.manifest)

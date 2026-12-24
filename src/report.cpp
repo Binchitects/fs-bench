@@ -203,6 +203,7 @@ static std::string pct_str(double v, int prec = 1) { return fmt_fixed(v * 100, p
 
 static std::string signed_pct(double v) {
     if (std::isinf(v)) return v > 0 ? "up from 0" : "down from 0";
+    if (v >= 900) return fmt_fixed(1 + v / 100, 1) + "x";
     return (v >= 0 ? "+" : "") + fmt_fixed(v, 1) + "%";
 }
 

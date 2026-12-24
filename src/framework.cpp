@@ -337,7 +337,8 @@ static std::vector<const Def*> ordered(const std::vector<Def>& defs, const std::
 
 // ---------------------------------------------------------------- runner
 
-void force_remove_all(const fs::path& p) {
+void force_remove_all(const fs::path& path) {
+    const fs::path p = plat::verbatim_path(path);
     std::error_code ec;
     fs::remove_all(p, ec);
     if (!ec) return;
@@ -361,7 +362,7 @@ static std::optional<fs::path> make_alt(const std::optional<fs::path>& alt_work,
     return p;
 }
 
-static const std::vector<std::string> kTestOrder = {"io", "metadata", "dirs", "names", "ops",
+static const std::vector<std::string> kTestOrder = {"apps", "io", "metadata", "dirs", "names", "ops",
                                                     "links", "features", "concurrency"};
 static const std::vector<std::string> kBenchOrder = {"io", "latency", "meta", "ops", "scenario"};
 
