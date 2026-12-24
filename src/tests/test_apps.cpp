@@ -61,8 +61,8 @@ FSB_TEST(apps, counts_background, "I/O of a process that outlives the program is
 }
 
 FSB_TEST(apps, counts_cpu, "CPU time matches a busy loop of known length") {
+    Timer t;  // before the start, so that it covers the whole loop
     auto p = helper({"spin", "0.3"});
-    Timer t;
     finish(*p);
     const double wall = t.elapsed_s();
     const auto u = p->usage();
