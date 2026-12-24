@@ -36,6 +36,8 @@ chmod +x fsbench
 ./fsbench --version
 ```
 
+The `.rpm` packages are not signed, and recent Fedora versions refuse unsigned packages. Check the download as described below, then install it with `sudo rpm -i --nosignature fsbench-*.rpm`, or use the plain program instead.
+
 The Windows programs are not code-signed, so SmartScreen may warn about a downloaded copy (*More info → Run anyway*). To check a download, compare it with `SHA256SUMS`, or ask GitHub to confirm that this repository's workflow built it:
 
 ```bash
@@ -172,6 +174,7 @@ fsbench app -c "old=./old" -c "new=./new" -r 10 --fail-if-worse 10
 - `app/disk`, `app/files` and `app/system` see the **whole machine**. fsbench reports how busy the disk is before it starts; on a busy system trust `app/io` first.
 - Services started through a daemon that was already running (Docker, systemd, a database server) do their work outside the program's process tree. Use `--pid` for the daemon, or `fsbench impact`.
 - On Linux, data moved with `splice`, `mmap` or `io_uring` does not pass through read and write calls. It is missing from *read/written by the program* but included in *fetched from/sent to storage*.
+- Windows counts CPU time in steps of about 15.6 ms, so the CPU figures of very short programs are coarse there.
 - On Windows, *read/written by the program* covers files, pipes and devices alike.
 - Programs run in the background with no input. Their output is discarded unless you pass `--show-output`. `--cold` empties the page cache before every run (Linux, root).
 

@@ -149,7 +149,8 @@ jobs:
           installed="fsbench --version | grep -q '^fsbench $VERSION ' && fsbench test -t /tmp --filter 'apps/*' --no-color"
           check debian:stable "dpkg -i /dist/*.deb && $installed && dpkg -r fsbench"
           check almalinux:8 "rpm -i /dist/*.rpm && $installed && rpm -e fsbench"
-          check fedora:latest "rpm -i /dist/*.rpm && $installed && rpm -e fsbench"
+          # The packages are not signed, which recent Fedora versions insist on (see README).
+          check fedora:latest "rpm -i --nosignature /dist/*.rpm && $installed && rpm -e fsbench"
 
   assemble:
     needs: [package, linux-distributions]

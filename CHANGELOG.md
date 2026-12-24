@@ -33,3 +33,5 @@ First release.
 ### Downloads
 
 - Single-file binaries without dependencies for Linux and Windows on x64 and ARM64, plus `.deb` and `.rpm` packages.
+- The files are not code-signed. Compare them with `SHA256SUMS` or run `gh attestation verify`; the README explains the
+  warnings that Windows and Fedora show.
