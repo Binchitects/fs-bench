@@ -178,7 +178,7 @@ fsbench app -c "old=./old" -c "new=./new" -r 10 --fail-if-worse 10
 - **Everything is a cost**, so *better* means less. A faster program that uses more CPU is better in one row and worse in another. Decide which rows matter to you.
 - `app/disk`, `app/files` and `app/system` see the **whole machine**. fsbench reports how busy the disk is before it starts; on a busy system trust `app/io` first.
 - Services started through a daemon that was already running (Docker, systemd, a database server) do their work outside the program's process tree. Use `--pid` for the daemon, or `fsbench impact`.
-- **macOS has no complete accounting of a process tree.** CPU time, page faults and peak memory are exact for every process that its parent waits for. Disk reads and writes have to be read from each process before it is gone. fsbench follows the kernel's fork and exit events to do that, but a child that lives for only a few milliseconds can be missed. When that happens the result says so (*at least this much*). A process that detaches itself into another process group within that time can be missed without a note. macOS also reports no read and write calls, no busy time of the disk and no pressure figures, so those rows are absent.
+- **macOS has no complete accounting of a process tree.** CPU time, page faults and peak memory are exact for every process that its parent waits for. Disk reads and writes have to be read from each process before it is gone. fsbench follows the kernel's fork and exit events to do that, and reads running children every 5 ms, but it can miss the last few milliseconds of a child. When that is possible the result says so (*at least this much*). Data that is deleted before it reaches the disk still counts as sent to storage. A process that detaches itself into another process group within a few milliseconds can be missed without a note. macOS also reports no read and write calls, no busy time of the disk and no pressure figures, so those rows are absent.
 - On Linux, data moved with `splice`, `mmap` or `io_uring` does not pass through read and write calls. It is missing from *read/written by the program* but included in *fetched from/sent to storage*.
 - Windows counts CPU time in steps of about 15.6 ms, so the CPU figures of very short programs are coarse there.
 - On Windows, *read/written by the program* covers files, pipes and devices alike.
@@ -311,7 +311,7 @@ A single benchmark run can be thrown off by write-back, SSD caches, CPU frequenc
 
 | Topic | Linux | Windows | macOS |
 |---|---|---|---|
-| Direct I/O | `O_DIRECT` (4 KiB alignment, or `STATX_DIOALIGN`) | `FILE_FLAG_NO_BUFFERING` | `F_NOCACHE`: bypasses the cache, except for data that is already in it |
+| Direct I/O | `O_DIRECT` (4 KiB alignment, or `STATX_DIOALIGN`) | `FILE_FLAG_NO_BUFFERING` | `F_NOCACHE`, after evicting the file from the cache |
 | Kernel copy | `copy_file_range` → `sendfile` fallback | `CopyFileExW` | `copyfile()`, the system's copy routine (there is no in-kernel copy) |
 | Reflink | `FICLONE` (btrfs, XFS, bcachefs, …) | `FSCTL_DUPLICATE_EXTENTS_TO_FILE` (ReFS / Dev Drive) | `clonefile()` (APFS) |
 | Extended attributes | `user.*` xattrs | NTFS alternate data streams | xattrs |

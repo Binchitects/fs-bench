@@ -121,10 +121,13 @@ File File::open(const fs::path& p, unsigned flags, std::error_code& ec) {
     f.path_ = p;
     f.flags_ = flags;
     // The nearest thing to O_DIRECT: transfers bypass the cache, unless the data is already in it.
-    if ((flags & of::direct) && ::fcntl(fd, F_NOCACHE, 1) != 0) {
-        ec = errno_ec();
-        f.close();
-        return f;
+    if (flags & of::direct) {
+        if (::fcntl(fd, F_NOCACHE, 1) != 0) {
+            ec = errno_ec();
+            f.close();
+            return f;
+        }
+        if (flags & of::read) evict(fd);
     }
     if (flags & of::random) ::fcntl(fd, F_RDAHEAD, 0);
     ec.clear();

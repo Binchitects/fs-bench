@@ -146,6 +146,23 @@ int decode_status(int status) {
     return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
+std::string LaunchSpec::display() const {
+    if (!shell.empty()) return shell;
+    std::string s;
+    for (auto& a : argv) {
+        bool plain = !a.empty() && a.find_first_of(" \t\n\"'\\$`*?;&|<>()#~") == std::string::npos;
+        if (!s.empty()) s += ' ';
+        if (plain) {
+            s += a;
+        } else {
+            s += '\'';
+            for (char c : a) s += c == '\'' ? std::string("'\\''") : std::string(1, c);
+            s += '\'';
+        }
+    }
+    return s;
+}
+
 int run_shell(const std::string& line, const std::optional<fs::path>& cwd, bool show_output) {
     LaunchSpec s;
     s.shell = line;

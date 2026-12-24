@@ -133,10 +133,10 @@ FSB_BENCH(scenario, fileserver, "file server: create+write, append, read whole, 
                 size_t j = fsx.pick(rng, true);
                 step(1, 16 << 10, [&] { File::open(fsx.paths[j], write | append).write(b, 16 << 10); });
                 size_t k = fsx.pick(rng, true);
-                uint64_t got = 0;
                 step(2, 0, [&] {
                     File f = File::open(fsx.paths[k], read);
-                    for (size_t r; (r = f.read(b, mean * 8)) > 0;) got += r;
+                    while (f.read(b, mean * 8) > 0) {
+                    }
                 });
                 size_t m = fsx.pick(rng, true);
                 step(3, 0, [&] { fs::remove(fsx.paths[m]); });

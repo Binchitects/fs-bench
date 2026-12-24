@@ -6,9 +6,10 @@
 // The kernel adds a child's CPU time, page faults and peak memory to the parent that reaps it, so
 // wait4() gives exact totals for those. It does not add disk I/O. That has to be read from each
 // process, at the latest between its end and its reaping. A thread waits for the kernel's fork and
-// exit events to do so. A very short-lived process can still slip through, but not unnoticed: the
-// kernel adds up the lifetimes of reaped children, and storage_complete tells whether they are all
-// accounted for.
+// exit events to do so, but often the parent is faster, and launchd always is. So it also reads
+// running children every few milliseconds, which limits what can be missed to the last of those
+// intervals. Nothing is missed unnoticed: the kernel adds up the lifetimes of reaped children, and
+// storage_complete tells whether there is a final reading for all of them.
 #ifdef __APPLE__
 
 #include "proc.hpp"
@@ -208,11 +209,21 @@ private:
 
     void loop() {
         for (;;) {
+            bool children = false;
+            each([&](Member& m) { children |= !m.ended && m.pid != root_; });
             struct kevent ev;
-            const int n = ::kevent(kq_, nullptr, 0, &ev, 1, nullptr);
+            struct timespec poll{0, 5000000};
+            const int n = ::kevent(kq_, nullptr, 0, &ev, 1, children ? &poll : nullptr);
             if (n < 0 && errno == EINTR) continue;
-            if (n <= 0 || ev.filter == EVFILT_USER) return;
+            if (n < 0 || (n > 0 && ev.filter == EVFILT_USER)) return;
             std::lock_guard lock(mutex_);
+            if (n == 0) {
+                for (Member& m : members_) {
+                    rusage_info_v4 r{};
+                    if (!m.ended && m.pid != root_ && read_rusage(m.pid, r) && r.ri_proc_start_abstime == m.r.ri_proc_start_abstime) m.r = r;
+                }
+                continue;
+            }
             const pid_t pid = static_cast<pid_t>(ev.ident);
             if (ev.fflags & NOTE_FORK)
                 for (pid_t c : list_pids(PROC_PPID_ONLY, pid)) add(c);

@@ -391,23 +391,6 @@ private:
 
 }  // namespace
 
-std::string LaunchSpec::display() const {
-    if (!shell.empty()) return shell;
-    std::string s;
-    for (auto& a : argv) {
-        bool plain = !a.empty() && a.find_first_of(" \t\n\"'\\$`*?;&|<>()#~") == std::string::npos;
-        if (!s.empty()) s += ' ';
-        if (plain) {
-            s += a;
-        } else {
-            s += '\'';
-            for (char c : a) s += c == '\'' ? std::string("'\\''") : std::string(1, c);
-            s += '\'';
-        }
-    }
-    return s;
-}
-
 std::unique_ptr<AppProcess> AppProcess::launch(const LaunchSpec& spec) { return std::make_unique<LaunchedProcess>(spec); }
 std::unique_ptr<AppProcess> AppProcess::attach(uint64_t pid) { return std::make_unique<AttachedProcess>(pid); }
 
