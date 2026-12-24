@@ -98,7 +98,8 @@ Repetition and statistics:
       --cooldown TIME      pause before each benchmark case          (e.g. 2s)
       --no-sync            don't flush the filesystem before each benchmark case
       --fail-if-worse PCT  exit with code 3 if anything is significantly worse than the
-                           first target or program by more than PCT percent
+                           first target or program by more than PCT percent (app:
+                           only time, cpu, memory and io, not whole-machine figures)
 
 Output:
       --json FILE          full results as JSON: raw runs, statistics, histograms
@@ -170,12 +171,20 @@ static void write_outputs(Console& con, const Config& cfg, const RunSummary& sum
 }
 
 // Exit code for --fail-if-worse.
+//
+// Programs are judged by what they did themselves. The app/disk, app/files and app/system figures
+// include everyone else's activity, which would make the gate fail at random.
 static int regression_gate(Console& con, const Config& cfg, const RunSummary& sum) {
+    auto counts = [](const std::string& key) {
+        for (const char* shared : {"app/disk|", "app/files|", "app/system|"})
+            if (key.rfind(shared, 0) == 0) return false;
+        return true;
+    };
     if (cfg.fail_if_worse_pct < 0) return 0;
     if (sum.comparisons.empty()) con.warn("--fail-if-worse: nothing to compare (needs two or more targets or programs)");
     int bad = 0;
     for (auto& c : sum.comparisons)
-        if (c.cmp.verdict == stats::Comparison::Verdict::Worse && std::abs(c.cmp.diff_pct) > cfg.fail_if_worse_pct) {
+        if (counts(c.key) && c.cmp.verdict == stats::Comparison::Verdict::Worse && std::abs(c.cmp.diff_pct) > cfg.fail_if_worse_pct) {
             std::string key = c.key;
             std::replace(key.begin(), key.end(), '|', ' ');
             con.line(con.red("  regression: ") + key + " [" + c.target + "]");

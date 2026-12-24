@@ -52,8 +52,8 @@ jobs:
         include:
           - { runner: ubuntu-24.04, os: linux, arch: x64 }
           - { runner: ubuntu-24.04-arm, os: linux, arch: arm64 }
-          - { runner: windows-latest, os: windows, arch: x64 }
-          - { runner: windows-11-arm, os: windows, arch: arm64 }
+          - { runner: windows-latest, os: windows, arch: x64, platform: "-A x64", machine: x86-64 }
+          - { runner: windows-11-arm, os: windows, arch: arm64, platform: "-A ARM64", machine: aarch64 }
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -63,7 +63,7 @@ jobs:
 
       - name: Build
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFSBENCH_STATIC=ON -DFSBENCH_PACKAGE_ARCH=${{ matrix.arch }}
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFSBENCH_STATIC=ON -DFSBENCH_PACKAGE_ARCH=${{ matrix.arch }} ${{ matrix.platform }}
           cmake --build build --config Release --parallel
 
       - name: Package
@@ -84,6 +84,8 @@ jobs:
       - name: Check that the binary needs nothing installed
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
+            file dist/*.exe
+            file dist/*.exe | grep -iq "${{ matrix.machine }}"
             if grep -aiqE "(vcruntime|msvcp|ucrtbase|api-ms-win-crt)[a-z0-9_-]*\.dll" dist/*.exe; then
               echo "::error::the C runtime is not linked statically"; exit 1
             fi
@@ -141,10 +143,12 @@ jobs:
             docker run --rm -v "$PWD/dist:/dist:ro" "$1" sh -ec "$2"
             echo "::endgroup::"
           }
-          run="/dist/fsbench-linux-${{ matrix.arch }} test -t /tmp --no-color | tail -n 25; /dist/fsbench-linux-${{ matrix.arch }} app -r 2 --no-color -- ls"
+          # Without a pipe: the exit code of fsbench must decide.
+          run="/dist/fsbench-linux-${{ matrix.arch }} test -t /tmp --no-color; /dist/fsbench-linux-${{ matrix.arch }} app -r 2 --no-color -- ls"
           for image in centos:7 debian:10 alpine:latest; do check "$image" "$run"; done
-          installed="fsbench --version | grep -q '^fsbench $VERSION ' && fsbench test -t /tmp --filter 'apps/*' --no-color | tail -n 12"
+          installed="fsbench --version | grep -q '^fsbench $VERSION ' && fsbench test -t /tmp --filter 'apps/*' --no-color"
           check debian:stable "dpkg -i /dist/*.deb && $installed && dpkg -r fsbench"
+          check almalinux:8 "rpm -i /dist/*.rpm && $installed && rpm -e fsbench"
           check fedora:latest "rpm -i /dist/*.rpm && $installed && rpm -e fsbench"
 
   assemble:
@@ -193,5 +197,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # A draft first, so that nobody sees a release with half of its files.
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "fsbench ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*
+          # A rerun after a failure finds the draft already there.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "fsbench ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release upload "$GITHUB_REF_NAME" --clobber dist/*
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest

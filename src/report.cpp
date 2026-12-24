@@ -233,7 +233,7 @@ static bool drifting(const stats::Sample& s) { return s.n >= 5 && std::abs(s.tre
 static void print_bench_stats(Console& con, const RunSummary& sum, const std::vector<std::string>& targets) {
     const bool multi = targets.size() > 1;
     const std::string what = sum.mode == "app" ? "Program" : sum.mode == "impact" ? "Impact" : "Benchmark";
-    con.section(multi ? what + " comparison (mean of runs, 95% CI)" : what + " statistics (across runs)");
+    con.section(multi ? what + " comparison (" + (sum.mode == "impact" ? "geometric " : "") + "mean of runs, 95% CI)" : what + " statistics (across runs)");
     std::map<std::pair<std::string, std::string>, const BenchAggregate*> by;  // (key, target)
     std::vector<std::string> keys;
     for (auto& a : sum.aggregates) {
@@ -776,7 +776,7 @@ void write_markdown(const fs::path& out, const RunSummary& sum) {
 
     if (!sum.aggregates.empty()) {
         o << "\n## Benchmark statistics\n\n"
-             "Each value is the mean over the measured rounds. **95% CI** is the Student-t confidence interval of "
+             "Each value is the " << (sum.mode == "impact" ? "geometric " : "") << "mean over the measured rounds. **95% CI** is the Student-t confidence interval of "
              "the mean, **CV** the run-to-run coefficient of variation, **trend** the Spearman correlation of the "
              "value with the round number (close to +-1 = steady drift). Latency percentiles are pooled over every "
              "operation of every round.\n";

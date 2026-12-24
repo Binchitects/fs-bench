@@ -162,6 +162,7 @@ void analyze(RunSummary& sum) {
             }
         }
         a.stats = stats::describe(a.values);
+        if (a.category == "impact") stats::use_geometric_mean(a.stats, a.values);
         if (!lats.empty()) {
             a.has_latency = true;
             a.lat = pool_latency(lats);

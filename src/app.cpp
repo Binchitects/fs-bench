@@ -559,6 +559,7 @@ private:
     void loop() {
         try {
             while (!stop_ && !plat::interrupted()) {
+                Timer ran;
                 auto p = plat::AppProcess::launch(app_.launch);
                 bool ended = false;
                 while (!stop_ && !plat::interrupted() && !(ended = p->wait(0.02))) {
@@ -566,6 +567,9 @@ private:
                 // A launcher may return at once while the real program keeps running.
                 while (ended && !stop_ && !plat::interrupted() && p->alive()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
                 if (ended) {
+                    // A program that ends at once must not turn into a stream of process starts.
+                    if (const double left = 0.05 - ran.elapsed_s(); left > 0)
+                        std::this_thread::sleep_for(std::chrono::duration<double>(left));
                     ++completed_;
                     if (p->exit_code() != 0 && !ignore_exit_) {
                         error_ = cat("exit code ", p->exit_code(), "; use --show-output to see why, or --ignore-exit-code if that is expected");

@@ -164,7 +164,7 @@ const fmtUnit = { "B/s": v => fmtBytes(v) + "/s", s: v => v === 0 ? "0 s" : fmtD
 const fmtVal = (v, u) => fmtUnit[u] ? fmtUnit[u](v) : fmtCount(v) + " ops/s";
 const fmtAxis = (v, u) => fmtUnit[u] ? fmtUnit[u](v) : fmtCount(v);
 const pct = (v, d = 1) => (v * 100).toFixed(d) + "%";
-const spct = v => v == null ? "up from 0" : v >= 900 ? (1 + v / 100).toFixed(1) + "×" : (v >= 0 ? "+" : "") + v.toFixed(1) + "%";
+const spct = (v, mean) => v == null ? (mean < 0 ? "down from 0" : "up from 0") : v >= 900 ? (1 + v / 100).toFixed(1) + "×" : (v >= 0 ? "+" : "") + v.toFixed(1) + "%";
 const pval = p => p == null ? "" : p < 0.001 ? "p < .001" : "p = " + p.toFixed(3).replace(/^0/, "");
 
 // ---- data model
@@ -431,7 +431,7 @@ function rowHtml(g, r, ri) {
     const s = a.stats;
     cells += `<td class="num"><b>${fmtVal(s.mean, a.unit)}</b><br><span class="muted">${s.n > 1 ? ciPct(s) + " · CV " + pct(s.cv) : "1 run"}</span></td>`;
     const c = i && cmpOf[r.key + "@" + t];
-    cells += `<td>${strip(a, dom, i)}${c ? `<br><span class="badge b-${verdictClass(c.verdict)}">${spct(c.diff_pct)} ${verdictShort(c.verdict)}</span> <span class="muted">${pval(c.verdict === "insufficient runs" ? null : c.p)}</span>` : ""}</td>`;
+    cells += `<td>${strip(a, dom, i)}${c ? `<br><span class="badge b-${verdictClass(c.verdict)}">${spct(c.diff_pct, s.mean)} ${verdictShort(c.verdict)}</span> <span class="muted">${pval(c.verdict === "insufficient runs" ? null : c.p)}</span>` : ""}</td>`;
   });
   return `<tr ${attrs}><td class="p">${esc(r.params)}</td>${cells}</tr>`;
 }
@@ -492,7 +492,7 @@ function detailHtml(g, r) {
     let cmp = "";
     if (i > 0) {
       const c = cmpOf[r.key + "@" + t];
-      if (c) cmp = `<p style="margin:10px 0 0"><span class="badge b-${verdictClass(c.verdict)}">${spct(c.diff_pct)} vs ${esc(labelOf(targets[0]))} · ${esc(c.verdict)}</span><br><span class="muted">95% CI of difference ${c.verdict === "insufficient runs" ? "n/a" : spct(c.diff_ci95_lo_pct) + " … " + spct(c.diff_ci95_hi_pct)} · ${pval(c.p)} · Welch t = ${c.t == null ? "∞" : c.t.toFixed(2)}, df = ${c.df.toFixed(1)}</span></p>`;
+      if (c) cmp = `<p style="margin:10px 0 0"><span class="badge b-${verdictClass(c.verdict)}">${spct(c.diff_pct, a.stats.mean)} vs ${esc(labelOf(targets[0]))} · ${esc(c.verdict)}</span><br><span class="muted">95% CI of difference ${c.verdict === "insufficient runs" ? "n/a" : spct(c.diff_ci95_lo_pct) + " … " + spct(c.diff_ci95_hi_pct)} · ${pval(c.p)} · Welch t = ${c.t == null ? "∞" : c.t.toFixed(2)}, df = ${c.df.toFixed(1)}</span></p>`;
     }
     return `<div class="panel"><h4><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color(i)}"></i> ${esc(labelOf(t))}</h4>${statsList(a)}${cmp}</div>`;
   });
@@ -515,7 +515,7 @@ function featuresSection() {
 }
 function methodSection() {
   const intro = D.mode === "app" ? `<p><b>What is counted.</b> Every process the program starts is included, however briefly it lives. "Program" figures belong to the program alone. "Disk" and "system" figures cover the whole machine while it ran, so anything else that was active is in them. Data still in memory when the program ends is flushed and counted as disk traffic. Every figure is a cost: less is better.</p>`
-    : D.mode === "impact" ? `<p><b>How impact is measured.</b> Small operations run at a fixed, light pace, first without and then with the program running; every other round swaps the order so that slow drift cancels out. A longer time per operation means the program gets in the way of everything else. Differences can also be improvements: a busy CPU often clocks higher than an idle one.</p>` : "";
+    : D.mode === "impact" ? `<p><b>How impact is measured.</b> Small operations run at a fixed, light pace, first without and then with the program running; every other round swaps the order so that slow drift cancels out. A longer time per operation means the program gets in the way of everything else. Differences can also be improvements: a busy CPU often clocks higher than an idle one. Latencies differ by factors, so means and differences here are geometric.</p>` : "";
   return `<h2>How to read this report</h2><div class="method">${intro}
   <p><b>Rounds.</b> Every benchmark case runs once per round, and rounds go round-robin over all cases, so slow drift spreads evenly instead of biasing one case. Warm-up rounds are not recorded. The filesystem is flushed before each case.</p>
   <p><b>Mean and 95% CI.</b> The headline is the mean of the per-round values. The confidence interval uses Student's t with n − 1 degrees of freedom; with few rounds it is wide, so add rounds (<span class="mono">--repeat</span>) to tighten it.</p>

@@ -103,6 +103,13 @@ FSB_TEST(apps, ratio_test, "comparison of latencies as ratios") {
     CHECK_MSG(std::fabs(c.p - 0.00289796) < 1e-7, "p=", c.p);
     CHECK(std::fabs(c.diff_pct - 100 * (std::pow(2.0, 2.651650429449553) - 1)) < 1e-6);
     CHECK(c.diff_lo_pct > 0 && c.diff_lo_pct < c.diff_pct && c.diff_hi_pct > c.diff_pct);
+    auto shown = [](const std::vector<double>& v) {
+        auto s = stats::describe(v);
+        stats::use_geometric_mean(s, v);
+        return s;
+    };
+    CHECK(std::fabs(shown(a).mean - 1) < 1e-9);  // the reports show means that match the difference
+    CHECK(std::fabs(100 * (shown(b).mean / shown(a).mean - 1) - c.diff_pct) < 1e-6);
     CHECK(stats::welch_ratio(a, a, false).verdict == V::Same);
     CHECK(stats::welch_ratio({0, 0, 0}, {1, 1, 1}, false).verdict == V::Worse);
 }

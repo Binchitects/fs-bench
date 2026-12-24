@@ -80,6 +80,7 @@ else()
   set(CPACK_DEBIAN_PACKAGE_SECTION utils)
   set(CPACK_RPM_PACKAGE_LICENSE "AGPL-3.0-only")
   set(CPACK_RPM_PACKAGE_AUTOREQPROV OFF)
+  set(CPACK_RPM_COMPRESSION_TYPE gzip)  # readable by every rpm version
   set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION /usr/share/doc)
 endif()
 include(CPack)

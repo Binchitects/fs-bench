@@ -105,7 +105,7 @@ Key options (`fsbench --help` lists all of them):
 | `--json FILE`, `--csv FILE`, `--md FILE` | reports; `--csv` also writes `FILE_runs.csv`, `FILE_tests.csv` and, with several targets, `FILE_compare.csv` |
 | `--log FILE` | append every run as one JSON line the moment it finishes |
 | `-o, --out-dir DIR` | write all of the above into `DIR` with a timestamped name |
-| `--fail-if-worse PCT` | exit with code 3 if anything is significantly worse than the baseline by more than PCT percent |
+| `--fail-if-worse PCT` | exit with code 3 if anything is significantly worse than the baseline by more than PCT percent. For `app`, only the time, cpu, memory and io groups count, because the others include the activity of the whole machine |
 | `--keep` | keep the scratch files |
 
 Examples:
@@ -185,7 +185,7 @@ fsbench impact -t /data -- ./backup.sh
 fsbench impact -t /data -c "rsync=rsync -a /src /data/copy" -c "restic=restic backup /src" --html impact.html
 ```
 
-Small operations run at a fixed, light pace, first on the idle system and then while the program runs. The program is started again if it finishes early. The order alternates every round, so that slow drift of the machine cancels out.
+Small operations run at a fixed, light pace, first on the idle system and then while the program runs. The program is started again if it finishes early, at most 20 times a second. The order alternates every round, so that slow drift of the machine cancels out.
 
 | Probe | What it feels like when it gets slower |
 |---|---|
@@ -197,7 +197,7 @@ Small operations run at a fixed, light pace, first on the idle system and then w
 | `memory_copy` (8 MiB) | memory bandwidth is used up |
 | `wakeup` (how late a sleeping thread wakes) | input, audio and video stutter |
 
-Each probe reports the average and the slowest 1%. Latencies differ by factors rather than amounts, so they are compared as ratios of their geometric means. The probes wait for one operation to finish before starting the next, so very long stalls are counted once and somewhat understated.
+Each probe reports the average and the slowest 1%. Latencies differ by factors rather than amounts, so means are geometric and differences are ratios of them. The probes wait for one operation to finish before starting the next, so very long stalls are counted once and somewhat understated.
 
 **Something that is always on**, such as an antivirus, sync client or service, cannot be started and stopped by fsbench. Measure both states by hand and merge them:
 

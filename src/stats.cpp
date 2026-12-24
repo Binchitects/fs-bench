@@ -194,6 +194,21 @@ Comparison welch(const Sample& a, const Sample& b, bool higher_is_better, double
     return c;
 }
 
+void use_geometric_mean(Sample& s, const std::vector<double>& values) {
+    std::vector<double> logs;
+    for (double v : values) {
+        if (!(v > 0)) return;
+        logs.push_back(std::log(v));
+    }
+    if (logs.empty()) return;
+    const Sample l = describe(logs);
+    s.mean = std::exp(l.mean);
+    if (l.n > 1) {
+        s.ci_lo = std::exp(l.ci_lo);
+        s.ci_hi = std::exp(l.ci_hi);
+    }
+}
+
 Comparison welch_ratio(const std::vector<double>& a, const std::vector<double>& b, bool higher_is_better, double alpha) {
     auto logs = [](std::vector<double> v) {
         for (double& x : v) x = std::log(x);

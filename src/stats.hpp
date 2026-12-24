@@ -51,6 +51,9 @@ struct Comparison {
 
 // `higher_is_better` decides whether a significant positive difference is Better or Worse.
 Comparison welch(const Sample& a, const Sample& b, bool higher_is_better, double alpha = 0.05);
+// Replaces mean and confidence interval by the geometric mean and its interval, to go with welch_ratio().
+// Unchanged if any value is <= 0.
+void use_geometric_mean(Sample& s, const std::vector<double>& values);
 // The same test on a logarithmic scale: compares geometric means as a ratio. For skewed values that
 // differ by factors rather than by amounts, such as latencies. Falls back to welch() if any value is <= 0.
 Comparison welch_ratio(const std::vector<double>& a, const std::vector<double>& b, bool higher_is_better, double alpha = 0.05);
