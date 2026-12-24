@@ -42,12 +42,18 @@ BenchResult read_run(const json::Value& v) {
     r.seconds = v["seconds"].number();
     r.bytes = v["bytes"].u64();
     r.ops = v["ops"].u64();
+    if (v["metric"].boolean()) {  // absent before format 2.1, when every value followed from bytes, ops and seconds
+        r.metric = true;
+        r.metric_unit = unit_from_name(v["unit"].string());
+        r.metric_value = v["value"].number();
+    }
     if (!v["latency_ns"].is_null()) {
         r.has_latency = true;
         r.lat = read_latency(v["latency_ns"]);
     }
     const auto& tl = v["timeline"];
     r.timeline_interval_s = tl["interval_s"].number();
+    r.timeline_unit = tl["unit"].string();
     for (size_t i = 0; i < tl["values"].size(); ++i) r.timeline.push_back(tl["values"][i].number());
     r.note = v["note"].string();
     return r;
@@ -65,8 +71,8 @@ std::vector<T> read_list(const json::Value& v) {
 // Identity of a run independent of its round number, to spot the same run loaded twice
 // (e.g. from a report and from the run log written alongside it).
 static std::string fingerprint(const BenchResult& r) {
-    char secs[32];
-    std::snprintf(secs, sizeof(secs), "%.17g", r.seconds);
+    char secs[64];
+    std::snprintf(secs, sizeof(secs), "%.17g|%.17g", r.seconds, r.metric_value);
     return cat(r.target, "|", r.key(), "|", r.round, "|", secs, "|", r.bytes, "|", r.ops, "|", r.lat.count, "|", r.failed);
 }
 
@@ -117,6 +123,7 @@ LoadInfo load_results(const fs::path& in, const std::string& label, RunSummary& 
 
     if (is_report) {
         if (sum.started_at.empty()) {
+            if (!doc["mode"].string().empty()) sum.mode = doc["mode"].string();
             sum.started_at = doc["started_at"].string();
             const auto& s = doc["system"];
             sum.sys.os = s["os"].string();
@@ -158,6 +165,7 @@ LoadInfo load_results(const fs::path& in, const std::string& label, RunSummary& 
             TargetInfo ti;
             ti.path = u8p(name);
             ti.name = label.empty() ? t["name"].string() : name;
+            ti.command = t["command"].string();
             ti.fs.type = t["fs_type"].string();
             ti.fs.device = t["device"].string();
             ti.fs.mount_point = t["mount_point"].string();

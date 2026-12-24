@@ -1,5 +1,7 @@
 #include "report.hpp"
 
+#include "version.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -199,7 +201,10 @@ static std::string target_label(const RunSummary& sum, const std::string& target
 
 static std::string pct_str(double v, int prec = 1) { return fmt_fixed(v * 100, prec) + "%"; }
 
-static std::string signed_pct(double v) { return (v >= 0 ? "+" : "") + fmt_fixed(v, 1) + "%"; }
+static std::string signed_pct(double v) {
+    if (std::isinf(v)) return v > 0 ? "up from 0" : "down from 0";
+    return (v >= 0 ? "+" : "") + fmt_fixed(v, 1) + "%";
+}
 
 static std::string p_str(double p) {
     if (p < 0.001) return "p<.001";
@@ -208,7 +213,7 @@ static std::string p_str(double p) {
 }
 
 static std::string ci_str(const BenchAggregate& a) {
-    return a.stats.has_spread() ? "±" + fmt_fixed(a.stats.ci_half_pct(), 1) + "%" : "n/a";
+    return a.stats.has_spread() && a.stats.mean != 0 ? "±" + fmt_fixed(a.stats.ci_half_pct(), 1) + "%" : "n/a";
 }
 
 static std::string delta_str(const stats::Comparison& c) {
@@ -226,7 +231,8 @@ static bool drifting(const stats::Sample& s) { return s.n >= 5 && std::abs(s.tre
 
 static void print_bench_stats(Console& con, const RunSummary& sum, const std::vector<std::string>& targets) {
     const bool multi = targets.size() > 1;
-    con.section(multi ? "Benchmark comparison (mean of runs, 95% CI)" : "Benchmark statistics (across runs)");
+    const std::string what = sum.mode == "app" ? "Program" : sum.mode == "impact" ? "Impact" : "Benchmark";
+    con.section(multi ? what + " comparison (mean of runs, 95% CI)" : what + " statistics (across runs)");
     std::map<std::pair<std::string, std::string>, const BenchAggregate*> by;  // (key, target)
     std::vector<std::string> keys;
     for (auto& a : sum.aggregates) {
@@ -237,7 +243,7 @@ static void print_bench_stats(Console& con, const RunSummary& sum, const std::ve
     std::map<std::pair<std::string, std::string>, const stats::Comparison*> cmp;
     for (auto& c : sum.comparisons) cmp[{c.key, c.target}] = &c.cmp;
 
-    Row header = {"benchmark", "params"};
+    Row header = {sum.mode == "bench" ? "benchmark" : "metric", sum.mode == "bench" ? "params" : ""};
     if (multi) {
         for (auto& t : targets) header.push_back(target_label(sum, t));
         for (size_t i = 1; i < targets.size(); ++i) header.push_back("vs " + target_label(sum, targets[0]) + ": " + target_label(sum, targets[i]));
@@ -339,6 +345,7 @@ static void print_bench_stats(Console& con, const RunSummary& sum, const std::ve
                      " (alpha = 0.05)"));
         con.line(con.dim(cat("  With ", sum.comparisons.size(),
                              " comparisons, about 1 in 20 'significant' results is expected by chance alone.")));
+        if (sum.mode != "bench") con.line(con.dim("  All of these are costs: 'worse' means more time, bytes or delay than the baseline."));
     }
 }
 
@@ -467,8 +474,8 @@ std::string jsample(const stats::Sample& s) {
                jnum(s.trend), ", \"stability\": ", jstr(stats::stability(s)), "}");
 }
 
-std::string jtimeline(const std::vector<double>& v, double interval) {
-    return cat("{\"interval_s\": ", jnum(interval), ", \"values\": ", jnums(v), "}");
+std::string jtimeline(const std::vector<double>& v, double interval, const std::string& unit) {
+    return cat("{\"interval_s\": ", jnum(interval), unit.empty() ? std::string() : ", \"unit\": " + jstr(unit), ", \"values\": ", jnums(v), "}");
 }
 
 std::string jrun(const BenchResult& b) {
@@ -477,8 +484,9 @@ std::string jrun(const BenchResult& b) {
                         ", \"failed\": ", jbool(b.failed), ", \"seconds\": ", jnum(b.seconds), ", \"bytes\": ", b.bytes,
                         ", \"ops\": ", b.ops, ", \"unit\": ", jstr(unit_name(b.unit())), ", \"value\": ", jnum(b.value()),
                         ", \"bytes_per_sec\": ", jnum(b.bytes_per_sec()), ", \"ops_per_sec\": ", jnum(b.ops_per_sec()));
+    if (b.metric) o += ", \"metric\": true";
     if (b.has_latency) o += ", \"latency_ns\": " + jlatency(b.lat);
-    if (!b.timeline.empty()) o += ", \"timeline\": " + jtimeline(b.timeline, b.timeline_interval_s);
+    if (!b.timeline.empty()) o += ", \"timeline\": " + jtimeline(b.timeline, b.timeline_interval_s, b.timeline_unit);
     return o + ", \"note\": " + jstr(b.note) + "}";
 }
 
@@ -487,7 +495,8 @@ std::string jrun(const BenchResult& b) {
 std::string json_document(const RunSummary& sum) {
     std::ostringstream o;
     const auto& c = sum.cfg;
-    o << "{\n  \"tool\": \"fsbench\",\n  \"version\": \"2.0\",\n";
+    o << "{\n  \"tool\": \"fsbench\",\n  \"version\": \"2.1\",\n";
+    o << "  \"tool_version\": " << jstr(FSBENCH_VERSION) << ",\n  \"mode\": " << jstr(sum.mode) << ",\n";
     o << "  \"platform\": " << jstr(plat::platform_name()) << ",\n";
     o << "  \"started_at\": " << jstr(sum.started_at) << ",\n";
     o << "  \"total_seconds\": " << jnum(sum.total_seconds) << ",\n";
@@ -512,7 +521,8 @@ std::string json_document(const RunSummary& sum) {
           << ", \"mount_options\": " << jstr(f.mount_options) << ", \"label\": " << jstr(f.volume_label)
           << ", \"block_size\": " << f.block_size << ", \"total_bytes\": " << f.total_bytes
           << ", \"avail_bytes\": " << f.avail_bytes << ", \"max_name_len\": " << f.max_name_len
-          << ", \"features\": " << jstrs(f.features) << ", \"name\": " << jstr(t.name) << "}";
+          << ", \"features\": " << jstrs(f.features) << ", \"name\": " << jstr(t.name)
+          << ", \"command\": " << jstr(t.command) << "}";
     }
     o << "\n  ],\n";
 
@@ -549,7 +559,7 @@ std::string json_document(const RunSummary& sum) {
           << ", \"failed_runs\": " << a.failed_runs << ", \"error\": " << jstr(a.error)
           << ", \"stats\": " << jsample(a.stats);
         if (a.has_latency) o << ", \"p99_runs\": " << jsample(a.p99_runs) << ", \"latency_ns\": " << jlatency(a.lat);
-        if (!a.timeline.empty()) o << ", \"timeline\": " << jtimeline(a.timeline, a.timeline_interval_s);
+        if (!a.timeline.empty()) o << ", \"timeline\": " << jtimeline(a.timeline, a.timeline_interval_s, a.timeline_unit);
         o << ", \"note\": " << jstr(a.note) << "}";
     }
     o << "\n  ],\n";
@@ -693,13 +703,14 @@ void write_markdown(const fs::path& out, const RunSummary& sum) {
     if (!o) throw std::runtime_error("cannot write " + path_str(out));
     const auto& s = sum.sys;
     const auto& c = sum.cfg;
-    o << "# Filesystem test & benchmark report\n\n";
+    o << (sum.mode == "app" ? "# Program cost report\n\n" : sum.mode == "impact" ? "# Program impact report\n\n" : "# Filesystem test & benchmark report\n\n");
     o << "- **Started:** " << sum.started_at << "  \n- **OS:** " << md(s.os) << " (" << md(s.kernel) << ")  \n"
       << "- **CPU:** " << md(s.cpu) << " (" << s.cpu_count << " logical)  \n- **RAM:** "
       << fmt_bytes(static_cast<double>(s.ram_bytes)) << "  \n"
       << "- **Profile:** " << c.profile << ", " << c.repeat << " measured round(s)"
-      << (c.warmup ? cat(" after ", c.warmup, " warm-up round(s)") : std::string()) << ", data size "
-      << fmt_bytes(static_cast<double>(c.file_size)) << ", " << fmt_fixed(c.duration_s, 1) << " s per timed run  \n"
+      << (c.warmup ? cat(" after ", c.warmup, " warm-up round(s)") : std::string())
+      << (sum.mode == "bench" ? ", data size " + fmt_bytes(static_cast<double>(c.file_size)) : std::string())
+      << (c.duration_s > 0 ? ", " + fmt_fixed(c.duration_s, 1) + " s per timed run  \n" : std::string("  \n"))
       << "- **Total time:** " << fmt_fixed(sum.total_seconds / 60, 1) << " min\n";
     {
         double bg_sum = 0, bg_max = 0;
@@ -719,6 +730,11 @@ void write_markdown(const fs::path& out, const RunSummary& sum) {
     }
     o << "\n";
 
+    if (sum.mode != "bench") {
+        o << "## Programs\n\n| Name | Command |\n|---|---|\n";
+        for (auto& t : sum.targets) o << "| " << md(target_label(sum, path_str(t.path))) << " | " << (t.command.empty() ? "(none)" : "`" + md(t.command) + "`") << " |\n";
+        o << "\n";
+    }
     o << "## Targets\n\n| Path | Filesystem | Device | Block | Capacity | Options |\n|---|---|---|---|---|---|\n";
     for (auto& t : sum.targets)
         o << "| " << md(path_str(t.path)) << " | " << md(t.fs.type) << " | " << md(t.fs.device) << " | "

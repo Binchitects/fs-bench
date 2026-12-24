@@ -30,7 +30,7 @@ else()
 endif()
 
 if(WIN32)
-  target_link_libraries(fsbench PRIVATE advapi32)
+  target_link_libraries(fsbench PRIVATE advapi32 winmm)
   if(MINGW)
     target_link_options(fsbench PRIVATE -static)
   endif()

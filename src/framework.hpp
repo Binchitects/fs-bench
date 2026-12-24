@@ -43,6 +43,7 @@ struct Config {
     bool keep = false;
     bool verbose = false;
     bool color = true;
+    double fail_if_worse_pct = -1;       // exit code 3 if a comparison is significantly worse by more than this
     std::string json_out, csv_out, md_out, html_out, log_out;
 };
 
@@ -64,10 +65,12 @@ struct TestResult {
 };
 
 // The headline number of a result: throughput, operation rate, or the duration of a single operation.
-enum class Unit { BytesPerSec, OpsPerSec, Seconds };
-const char* unit_name(Unit u);  // "B/s", "ops/s", "s"
+// Application metrics are costs in one of the other units: time, bytes, counts, shares, ratios.
+enum class Unit { BytesPerSec, OpsPerSec, Seconds, Bytes, Count, Percent, Ratio };
+const char* unit_name(Unit u);  // "B/s", "ops/s", "s", "B", "count", "%", "x"
+Unit unit_from_name(const std::string& name);  // inverse; throws on unknown names
 std::string fmt_value(double v, Unit u);
-inline bool higher_is_better(Unit u) { return u != Unit::Seconds; }
+inline bool higher_is_better(Unit u) { return u == Unit::BytesPerSec || u == Unit::OpsPerSec; }
 
 struct BenchResult {
     std::string target;
@@ -80,14 +83,18 @@ struct BenchResult {
     LatencySummary lat;
     std::vector<double> timeline;  // throughput (or op rate) per interval during the run
     double timeline_interval_s = 0;
+    std::string timeline_unit;     // unit of the timeline values; empty = rate matching unit()
     std::string note;
+    bool metric = false;           // an explicit measurement instead of one derived from bytes, ops and seconds
+    Unit metric_unit = Unit::Count;
+    double metric_value = 0;
     bool failed = false;  // benchmark aborted with an error (message in note)
 
     std::string id() const { return category + "/" + name; }
     std::string key() const { return id() + "|" + params; }
     double bytes_per_sec() const { return seconds > 0 ? static_cast<double>(bytes) / seconds : 0; }
     double ops_per_sec() const { return seconds > 0 ? static_cast<double>(ops) / seconds : 0; }
-    Unit unit() const { return bytes > 0 ? Unit::BytesPerSec : ops == 1 ? Unit::Seconds : Unit::OpsPerSec; }
+    Unit unit() const { return metric ? metric_unit : bytes > 0 ? Unit::BytesPerSec : ops == 1 ? Unit::Seconds : Unit::OpsPerSec; }
     double value() const;  // in unit()
 };
 
@@ -106,7 +113,9 @@ struct BenchAggregate {
     LatencySummary lat;            // pooled over every operation of every run
     std::vector<double> timeline;  // timeline of the run closest to the median
     double timeline_interval_s = 0;
+    std::string timeline_unit;
     std::string note;
+    bool metric = false;
 
     std::string id() const { return category + "/" + name; }
     std::string key() const { return id() + "|" + params; }
@@ -128,6 +137,7 @@ struct TargetInfo {
     fs::path path;
     plat::FsInfo fs;
     std::string name;  // label given with `fsbench report FILE=LABEL`; preferred in report columns
+    std::string command;  // application runs: the command line that was measured
 };
 
 // One benchmark round on one target.
@@ -152,6 +162,7 @@ struct RoundEffect {
 };
 
 struct RunSummary {
+    std::string mode = "bench";  // "bench" (tests and benchmarks), "app" or "impact"
     plat::SystemInfo sys;
     std::vector<TargetInfo> targets;
     std::vector<TestResult> tests;
@@ -298,7 +309,7 @@ std::error_code capture_error(F&& f) {
     static void FSB_CONCAT(fsb_test_, FSB_CONCAT(category, FSB_CONCAT(_, name)))(::fsb::TestContext&); \
     static ::fsb::TestRegistrar FSB_CONCAT(fsb_treg_, FSB_CONCAT(category, FSB_CONCAT(_, name)))(       \
         #category, #name, desc, &FSB_CONCAT(fsb_test_, FSB_CONCAT(category, FSB_CONCAT(_, name))));     \
-    static void FSB_CONCAT(fsb_test_, FSB_CONCAT(category, FSB_CONCAT(_, name)))(::fsb::TestContext & ctx)
+    static void FSB_CONCAT(fsb_test_, FSB_CONCAT(category, FSB_CONCAT(_, name)))([[maybe_unused]] ::fsb::TestContext& ctx)
 
 #define FSB_BENCH(category, name, desc)                                                                 \
     static void FSB_CONCAT(fsb_bench_, FSB_CONCAT(category, FSB_CONCAT(_, name)))(::fsb::BenchContext&); \

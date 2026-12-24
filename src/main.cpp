@@ -1,5 +1,8 @@
 // fsbench - filesystem functional test suite and benchmark.
 #include <algorithm>
+#include <cmath>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <ctime>
 #include <iostream>
@@ -17,14 +20,18 @@
 #define fsb_getpid() getpid()
 #endif
 
+#include "app.hpp"
 #include "framework.hpp"
 #include "report.hpp"
+#include "version.hpp"
 
 using namespace fsb;
 
-static const char* kUsage = R"(fsbench - filesystem functional tests and performance benchmarks
+static const char* kUsage = R"(fsbench - filesystem tests and benchmarks, and the impact of programs on a system
 
 Usage: fsbench [command] [options]
+       fsbench app [options] -- PROGRAM [ARGS...]
+       fsbench impact [options] -- PROGRAM [ARGS...]
        fsbench report FILE[=LABEL] [FILE[=LABEL] ...] [report options]
 
 Commands:
@@ -33,6 +40,11 @@ Commands:
   bench      run benchmarks only
   list       list all tests and benchmarks
   info       show system and filesystem information for the targets
+  app        run a program several times and measure what it costs: time, CPU, memory,
+             bytes read and written, disk traffic, space used. Give several programs
+             to compare them
+  impact     measure how much a program slows down everything else: disk, file, CPU,
+             memory and scheduling latency with and without it running
   report     merge saved results (--json reports or --log run logs) from one or
              more invocations, recompute the statistics and write new reports.
              FILE=LABEL renames that file's targets (e.g. run-a.json=before)
@@ -58,6 +70,26 @@ Options:
       --rw-mix LIST        read shares (%) for the random read/write mix (e.g. 90,70,50)
       --seed N             RNG seed
 
+Programs (app, impact):
+  -c, --cmd NAME=COMMAND   a shell command to measure under this name; repeat to compare,
+                           the first one is the baseline. For a single program without a
+                           shell, put it last after "--" instead
+      --pid PID            app: observe a running process (needs --duration)
+      --duration TIME      app: stop the program after this time (default: let it finish)
+                           impact: length of each measurement (default 5s)
+      --prepare COMMAND    shell command to run before every run, not measured
+      --cleanup COMMAND    shell command to run after every run, not measured
+  -C, --cwd DIR            directory to run the programs in
+      --tree DIR           app: count files and bytes the program adds below DIR
+      --cold               app: empty the page cache before every run (Linux, root)
+      --interval TIME      app: sampling interval of the timelines (default 100ms)
+      --name NAME          impact: name of the state without the program (default: idle);
+                           without a program only this state is measured
+      --ignore-exit-code   a non-zero exit code is not a failure
+      --show-output        show the program's output (default: discarded)
+  -t DIR selects the disk to watch (default: current directory). -r defaults to 5 (app)
+  and 6 (impact).
+
 Repetition and statistics:
   -r, --repeat N           measured rounds of every benchmark (profile default 3-5);
                            rounds run round-robin over all cases, then statistics
@@ -65,6 +97,8 @@ Repetition and statistics:
       --warmup N           unrecorded warm-up rounds before the measured ones
       --cooldown TIME      pause before each benchmark case          (e.g. 2s)
       --no-sync            don't flush the filesystem before each benchmark case
+      --fail-if-worse PCT  exit with code 3 if anything is significantly worse than the
+                           first target or program by more than PCT percent
 
 Output:
       --json FILE          full results as JSON: raw runs, statistics, histograms
@@ -78,6 +112,7 @@ Output:
       --no-color           disable ANSI colors
   -v, --verbose            more output
   -h, --help               show this help
+      --version            show the version
 
 Profiles:
   quick     256M data, 2s runs, 1M blocks, threads 1,4, 2k files, 3 rounds
@@ -92,6 +127,9 @@ Examples:
   fsbench bench -t /mnt/nvme -f "io/rand*" --threads 1,8,32 --duration 10s
   fsbench bench -t /mnt/nvme -r 10 --warmup 1 -o results/
   fsbench report monday.json=before friday.json=after --html diff.html
+  fsbench app -t /data -- ./import --file big.csv
+  fsbench app -c "old=./v1 run" -c "new=./v2 run" -r 10 -o results/
+  fsbench impact -t /data -- ./backup.sh
 )";
 
 static std::string now_iso() {
@@ -131,12 +169,130 @@ static void write_outputs(Console& con, const Config& cfg, const RunSummary& sum
     attempt(cfg.html_out, write_html);
 }
 
+// Exit code for --fail-if-worse.
+static int regression_gate(Console& con, const Config& cfg, const RunSummary& sum) {
+    if (cfg.fail_if_worse_pct < 0) return 0;
+    if (sum.comparisons.empty()) con.warn("--fail-if-worse: nothing to compare (needs two or more targets or programs)");
+    int bad = 0;
+    for (auto& c : sum.comparisons)
+        if (c.cmp.verdict == stats::Comparison::Verdict::Worse && std::abs(c.cmp.diff_pct) > cfg.fail_if_worse_pct) {
+            std::string key = c.key;
+            std::replace(key.begin(), key.end(), '|', ' ');
+            con.line(con.red("  regression: ") + key + " [" + c.target + "]");
+            ++bad;
+        }
+    if (bad) con.line(con.red(cat("  ", bad, " result(s) worse than ", "the baseline", " by more than ", cfg.fail_if_worse_pct, "%")));
+    return bad ? 3 : 0;
+}
+
+// Child processes with exactly known resource use, for the functional tests of program tracking:
+//   write FILE MIB | nested FILE MIB | background FILE MIB | spin SECONDS | sleep SECONDS | exit CODE
+static int selftest_helper(const std::vector<std::string>& a) {
+    if (a.size() < 2) return 99;
+    const std::string self = path_str(plat::own_executable());
+    if (a[0] == "write" && a.size() == 3) {
+        AlignedBuffer b(1 << 20);
+        namespace of = plat::open_flags;
+        auto f = plat::File::open(u8p(a[1]), of::write | of::create | of::truncate);
+        for (uint64_t i = 0, n = std::stoull(a[2]); i < n; ++i) f.pwrite(b.data(), b.size(), i << 20);
+        return 0;
+    }
+    if (a[0] == "nested" && a.size() == 3) {
+        plat::LaunchSpec s;
+        s.argv = {self, "selftest-helper", "write", a[1], a[2]};
+        auto p = plat::AppProcess::launch(s);
+        while (!p->wait(1)) {
+        }
+        return p->exit_code();
+    }
+    if (a[0] == "background" && a.size() == 3) {  // returns at once; the writer outlives it
+        const std::string cmd = "\"" + self + "\" selftest-helper write \"" + a[1] + "\" " + a[2];
+#ifdef _WIN32
+        return plat::run_shell("start \"\" /b " + cmd, {}, false);
+#else
+        return plat::run_shell(cmd + " &", {}, false);
+#endif
+    }
+    if (a[0] == "spin") {
+        for (Timer t; t.elapsed_s() < std::stod(a[1]);) {
+        }
+        return 0;
+    }
+    if (a[0] == "sleep") {
+        std::this_thread::sleep_for(std::chrono::duration<double>(std::stod(a[1])));
+        return 0;
+    }
+    return a[0] == "exit" ? std::stoi(a[1]) : 99;
+}
+
+// "tool" from "/usr/bin/tool --flag"
+static std::string program_name(const std::string& program) {
+    std::string n = path_str(u8p(program).stem());
+    return n.empty() ? "program" : n;
+}
+
+// The app and impact commands.
+static int run_program_command(const std::string& command, Config& cfg, AppOptions& opt, Console& con) {
+    RunSummary sum;
+    sum.mode = command;
+    sum.started_at = now_iso();
+    int rc = 0;
+    fs::path work;
+    try {
+        const fs::path dir = fs::absolute(cfg.targets.empty() ? fs::current_path() : cfg.targets.front());
+        if (!fs::is_directory(dir)) throw std::runtime_error("not a directory: " + path_str(dir));
+        if (cfg.targets.size() > 1) throw std::runtime_error(command + " watches one directory; give a single --target");
+        std::unique_ptr<RunLog> log;
+        if (!cfg.log_out.empty()) log = std::make_unique<RunLog>(u8p(cfg.log_out));
+        sum.cfg = cfg;
+        sum.sys = plat::system_info();
+        Timer total;
+        print_system(con, sum.sys);
+        con.section("Watched filesystem");
+        TargetInfo ti;
+        ti.path = dir;
+        ti.fs = plat::fs_info(dir);
+        print_target(con, ti);
+        plat::install_interrupt_handler();
+        if (command == "app") {
+            run_apps(cfg, opt, dir, sum, con, log.get());
+        } else {
+            work = dir / cat("fsbench-", fsb_getpid(), "-", std::time(nullptr));
+            fs::create_directories(work);
+            run_impact(cfg, opt, work, sum, con, log.get());
+        }
+        sum.total_seconds = total.elapsed_s();
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        rc = 2;
+    }
+    if (!work.empty() && !cfg.keep) {
+        try {
+            force_remove_all(work);
+        } catch (const std::exception& e) {
+            con.warn(std::string("could not remove work dir: ") + e.what());
+        }
+    }
+    if (sum.benches.empty()) return rc ? rc : plat::interrupted() ? 130 : 1;
+    analyze(sum);
+    print_summary(con, sum);
+    write_outputs(con, cfg, sum);
+    if (rc) return rc;
+    if (plat::interrupted()) return 130;
+    if (std::any_of(sum.benches.begin(), sum.benches.end(), [](auto& b) { return b.failed; })) return 1;
+    return regression_gate(con, cfg, sum);
+}
+
 int main(int argc, char** argv) {
     plat::platform_init();
     Config cfg;
+    AppOptions opt;
+    bool show_output = false;
     std::string command = "all", out_dir;
     std::vector<std::string> inputs;  // report command
     std::vector<std::string> args(argv + 1, argv + argc);
+
+    if (!args.empty() && args[0] == "selftest-helper") return selftest_helper({args.begin() + 1, args.end()});
 
     try {
         // Pass 1: command and profile (so explicit options can override profile defaults).
@@ -149,6 +305,17 @@ int main(int argc, char** argv) {
             if (args[i] == "-p" || args[i] == "--profile") profile = args[i + 1];
         apply_profile(cfg, profile);
         cfg.color = fsb_isatty(stdout) != 0;
+        if (command == "--version" || command == "version" || (!args.empty() && args[0] == "--version")) {
+            std::cout << "fsbench " << FSBENCH_VERSION << " (" << plat::platform_name() << ")\n";
+            return 0;
+        }
+        const bool program_command = command == "app" || command == "impact";
+        if (program_command) {
+            cfg.profile = command;
+            cfg.repeat = command == "app" ? 5 : 6;
+            cfg.warmup = 0;
+            cfg.duration_s = command == "app" ? 0 : 5;
+        }
 
         // Pass 2: everything else.
         for (size_t i = 0; i < args.size(); ++i) {
@@ -157,7 +324,40 @@ int main(int argc, char** argv) {
                 if (i + 1 >= args.size()) throw std::invalid_argument("missing value for " + a);
                 return args[++i];
             };
-            if (a == "-h" || a == "--help") {
+            if (program_command && a == "--") {
+                std::vector<std::string> rest(args.begin() + static_cast<std::ptrdiff_t>(i) + 1, args.end());
+                if (rest.empty()) throw std::invalid_argument("no program after --");
+                AppSpec s;
+                s.name = program_name(rest[0]);
+                s.launch.argv = std::move(rest);
+                opt.apps.push_back(std::move(s));
+                break;
+            }
+            if (program_command && (a == "-c" || a == "--cmd")) {
+                std::string v = next();
+                auto eq = v.find('=');
+                if (eq == std::string::npos || eq == 0 || v.find_first_of(" \t") < eq || eq + 1 == v.size())
+                    throw std::invalid_argument("--cmd needs NAME=COMMAND, e.g. --cmd \"new=./app --fast\"");
+                AppSpec s;
+                s.name = v.substr(0, eq);
+                s.launch.shell = v.substr(eq + 1);
+                opt.apps.push_back(std::move(s));
+            } else if (command == "app" && a == "--pid") {
+                AppSpec s;
+                s.pid = std::stoull(next());
+                s.name = cat("pid-", *s.pid);
+                opt.apps.push_back(std::move(s));
+            } else if (program_command && a == "--prepare") opt.prepare = next();
+            else if (program_command && a == "--cleanup") opt.cleanup = next();
+            else if (program_command && (a == "-C" || a == "--cwd")) opt.cwd = u8p(next());
+            else if (command == "app" && a == "--tree") opt.tree = u8p(next());
+            else if (command == "app" && a == "--cold") opt.cold = true;
+            else if (command == "app" && a == "--interval") opt.interval_s = std::max(0.005, parse_duration_s(next()));
+            else if (command == "impact" && a == "--name") opt.state_name = next();
+            else if (program_command && a == "--ignore-exit-code") opt.ignore_exit = true;
+            else if (program_command && a == "--show-output") show_output = true;
+            else if (a == "--fail-if-worse") cfg.fail_if_worse_pct = std::stod(next());
+            else if (a == "-h" || a == "--help") {
                 std::cout << kUsage;
                 return 0;
             } else if (a == "-t" || a == "--target") cfg.targets.push_back(u8p(next()));
@@ -204,8 +404,24 @@ int main(int argc, char** argv) {
             else throw std::invalid_argument("unknown option: " + a);
         }
         if (command != "all" && command != "test" && command != "bench" && command != "list" && command != "info" &&
-            command != "report")
+            command != "report" && !program_command)
             throw std::invalid_argument("unknown command: " + command);
+        if (program_command) {
+            if (command == "app" && opt.apps.empty())
+                throw std::invalid_argument("app needs a program: fsbench app [options] -- PROGRAM [ARGS...]");
+            if (command == "impact" && cfg.duration_s < 0.5) throw std::invalid_argument("impact needs a --duration of at least 0.5s");
+            std::vector<std::string> names;
+            if (command == "impact") names.push_back(opt.state_name);
+            for (auto& s : opt.apps) {
+                if (s.pid && cfg.duration_s <= 0) throw std::invalid_argument("--pid needs --duration (how long to observe)");
+                if (std::find(names.begin(), names.end(), s.name) != names.end())
+                    throw std::invalid_argument("name used twice: " + s.name + " (name programs with --cmd NAME=COMMAND)");
+                names.push_back(s.name);
+                s.launch.cwd = opt.cwd;
+                s.launch.show_output = show_output;
+            }
+            if (command == "app") opt.time_limit_s = cfg.duration_s;
+        }
         if (command == "report" && inputs.empty()) throw std::invalid_argument("report needs at least one result file");
         if (!out_dir.empty()) {
             // One timestamped base name for every output format.
@@ -265,8 +481,10 @@ int main(int argc, char** argv) {
         analyze(sum);
         print_summary(con, sum);
         write_outputs(con, cfg, sum);
-        return 0;
+        return regression_gate(con, cfg, sum);
     }
+
+    if (command == "app" || command == "impact") return run_program_command(command, cfg, opt, con);
 
     if (cfg.targets.empty()) cfg.targets.push_back(fs::current_path());
 
@@ -374,5 +592,5 @@ int main(int argc, char** argv) {
 
     bool failed = std::any_of(sum.tests.begin(), sum.tests.end(), [](auto& r) { return r.status == Status::Fail; }) ||
                   std::any_of(sum.benches.begin(), sum.benches.end(), [](auto& b) { return b.failed; });
-    return failed ? 1 : 0;
+    return failed ? 1 : regression_gate(con, cfg, sum);
 }

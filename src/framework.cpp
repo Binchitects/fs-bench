@@ -79,26 +79,41 @@ const char* unit_name(Unit u) {
         case Unit::BytesPerSec: return "B/s";
         case Unit::OpsPerSec: return "ops/s";
         case Unit::Seconds: return "s";
+        case Unit::Bytes: return "B";
+        case Unit::Count: return "count";
+        case Unit::Percent: return "%";
+        case Unit::Ratio: return "x";
     }
     return "";
+}
+
+Unit unit_from_name(const std::string& name) {
+    for (Unit u : {Unit::BytesPerSec, Unit::OpsPerSec, Unit::Seconds, Unit::Bytes, Unit::Count, Unit::Percent, Unit::Ratio})
+        if (name == unit_name(u)) return u;
+    throw std::runtime_error("unknown unit '" + name + "'");
 }
 
 std::string fmt_value(double v, Unit u) {
     switch (u) {
         case Unit::BytesPerSec: return fmt_rate(v);
         case Unit::OpsPerSec: return fmt_count(v) + " ops/s";
-        case Unit::Seconds: return fmt_duration_ns(v * 1e9);
+        case Unit::Seconds: return v == 0 ? "0 s" : v < 0 ? "-" + fmt_duration_ns(-v * 1e9) : fmt_duration_ns(v * 1e9);
+        case Unit::Bytes: return v < 0 ? "-" + fmt_bytes(-v) : fmt_bytes(v);
+        case Unit::Count: return std::abs(v) < 10000 && v == std::floor(v) ? fmt_fixed(v, 0) : fmt_count(v);
+        case Unit::Percent: return fmt_fixed(v, 1) + "%";
+        case Unit::Ratio: return fmt_fixed(v, 2) + "x";
     }
     return "";
 }
 
 double BenchResult::value() const {
+    if (metric) return metric_value;
     switch (unit()) {
         case Unit::BytesPerSec: return bytes_per_sec();
         case Unit::OpsPerSec: return ops_per_sec();
         case Unit::Seconds: return seconds;
+        default: return 0;
     }
-    return 0;
 }
 
 void analyze(RunSummary& sum) {
@@ -116,6 +131,7 @@ void analyze(RunSummary& sum) {
             a.name = r.name;
             a.params = r.params;
             a.unit = r.unit();
+            a.metric = r.metric;
             sum.aggregates.push_back(std::move(a));
             runs.emplace_back();
         }
@@ -134,6 +150,7 @@ void analyze(RunSummary& sum) {
         }
         if (ok.empty()) continue;
         a.unit = ok.front()->unit();
+        a.metric = ok.front()->metric;
         std::vector<double> p99;
         std::vector<const LatencySummary*> lats;
         for (const auto* r : ok) {
@@ -156,6 +173,7 @@ void analyze(RunSummary& sum) {
             if (std::abs(r->value() - a.stats.median) < std::abs(rep->value() - a.stats.median)) rep = r;
         a.timeline = rep->timeline;
         a.timeline_interval_s = rep->timeline_interval_s;
+        a.timeline_unit = rep->timeline_unit;
         a.note = rep->note;
     }
 
@@ -164,7 +182,8 @@ void analyze(RunSummary& sum) {
     std::map<std::pair<std::string, unsigned>, std::vector<double>> rel;
     std::map<std::pair<std::string, unsigned>, std::pair<unsigned, unsigned>> extremes;  // best, worst
     for (const auto& a : sum.aggregates) {
-        if (a.values.size() < 3 || !(a.stats.median > 0)) continue;
+        // "Speed of a round" is only meaningful for benchmarks, not for application costs.
+        if (a.metric || a.values.size() < 3 || !(a.stats.median > 0)) continue;
         bool hib = higher_is_better(a.unit);
         size_t best = 0, worst = 0;
         std::vector<double> r(a.values.size());
@@ -202,7 +221,8 @@ void analyze(RunSummary& sum) {
         if (it == index.end()) continue;
         const auto& b = sum.aggregates[it->second];
         if (b.values.empty()) continue;
-        sum.comparisons.push_back({a.key(), a.target, base, stats::welch(b.stats, a.stats, higher_is_better(a.unit))});
+        sum.comparisons.push_back({a.key(), a.target, base, a.category == "impact" ? stats::welch_ratio(b.values, a.values, higher_is_better(a.unit))
+                                                                      : stats::welch(b.stats, a.stats, higher_is_better(a.unit))});
     }
 }
 

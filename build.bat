@@ -19,7 +19,7 @@ if %errorlevel%==0 (
     if not exist build mkdir build
     cl /nologo /std:c++20 /O2 /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /Isrc ^
        src\*.cpp src\tests\*.cpp src\bench\*.cpp ^
-       /Fobuild\ /Fe:build\fsbench.exe advapi32.lib ^
+       /Fobuild\ /Fe:build\fsbench.exe advapi32.lib winmm.lib ^
        /link /MANIFEST:EMBED /MANIFESTINPUT:src\fsbench.manifest
     if errorlevel 1 exit /b 1
     echo built: build\fsbench.exe

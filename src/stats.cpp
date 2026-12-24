@@ -163,8 +163,10 @@ const char* stability(const Sample& s) {
 
 Comparison welch(const Sample& a, const Sample& b, bool higher_is_better, double alpha) {
     Comparison c;
-    if (a.n == 0 || b.n == 0 || a.mean == 0) return c;
-    c.diff_pct = 100.0 * (b.mean - a.mean) / std::fabs(a.mean);
+    if (a.n == 0 || b.n == 0) return c;
+    // Relative differences from a zero baseline are infinite; the test itself still works.
+    auto rel = [&](double d) { return a.mean != 0 ? 100.0 * d / std::fabs(a.mean) : d == 0 ? 0.0 : d > 0 ? INFINITY : -INFINITY; };
+    c.diff_pct = rel(b.mean - a.mean);
     c.diff_lo_pct = c.diff_hi_pct = c.diff_pct;
     if (a.n < 2 || b.n < 2) return c;
     const double va = a.stddev * a.stddev / static_cast<double>(a.n);
@@ -182,13 +184,34 @@ Comparison welch(const Sample& a, const Sample& b, bool higher_is_better, double
         c.df = den > 0 ? (va + vb) * (va + vb) / den : static_cast<double>(a.n + b.n - 2);
         c.p = 2 * (1 - t_cdf(std::fabs(c.t), c.df));
         double half = t_quantile(1 - alpha / 2, c.df) * se;
-        c.diff_lo_pct = 100.0 * (diff - half) / std::fabs(a.mean);
-        c.diff_hi_pct = 100.0 * (diff + half) / std::fabs(a.mean);
+        c.diff_lo_pct = rel(diff - half);
+        c.diff_hi_pct = rel(diff + half);
         if (a.min >= 0 && b.min >= 0) c.diff_lo_pct = std::max(c.diff_lo_pct, -100.0);  // B cannot drop below zero
     }
     if (a.n < 3 || b.n < 3) return c;  // too few runs for a verdict
     if (c.p >= alpha) c.verdict = Comparison::Verdict::Same;
     else c.verdict = (diff > 0) == higher_is_better ? Comparison::Verdict::Better : Comparison::Verdict::Worse;
+    return c;
+}
+
+Comparison welch_ratio(const std::vector<double>& a, const std::vector<double>& b, bool higher_is_better, double alpha) {
+    auto logs = [](std::vector<double> v) {
+        for (double& x : v) x = std::log(x);
+        return v;
+    };
+    auto positive = [](const std::vector<double>& v) { return std::all_of(v.begin(), v.end(), [](double x) { return x > 0; }); };
+    if (a.empty() || b.empty() || !positive(a) || !positive(b)) return welch(describe(a), describe(b), higher_is_better, alpha);
+    const Sample la = describe(logs(a)), lb = describe(logs(b));
+    // welch() reports relative to |mean|; undo that to get the difference of the logs.
+    Sample ref = la, other = lb;
+    ref.mean = 1;  // shift both, which changes neither the difference nor the spread
+    other.mean = 1 + (lb.mean - la.mean);
+    ref.min = other.min = -1;  // logs may be negative: no clamping at zero
+    Comparison c = welch(ref, other, higher_is_better, alpha);
+    auto to_pct = [](double pct_of_log) { return 100.0 * std::expm1(pct_of_log / 100.0); };
+    c.diff_pct = to_pct(c.diff_pct);
+    c.diff_lo_pct = to_pct(c.diff_lo_pct);
+    c.diff_hi_pct = to_pct(c.diff_hi_pct);
     return c;
 }
 

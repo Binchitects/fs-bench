@@ -2,6 +2,7 @@
 // and SVG charts. No external resources, so the file works offline and can be mailed around.
 #include <fstream>
 
+#include "app.hpp"
 #include "report.hpp"
 
 namespace fsb {
@@ -157,10 +158,12 @@ function fmtDur(ns) {
   if (a < 1e9) return (ns / 1e6).toFixed(a < 1e7 ? 2 : 1) + " ms";
   return (ns / 1e9).toFixed(2) + " s";
 }
-const fmtVal = (v, u) => u === "B/s" ? fmtBytes(v) + "/s" : u === "s" ? fmtDur(v * 1e9) : fmtCount(v) + " ops/s";
-const fmtAxis = (v, u) => u === "B/s" ? fmtBytes(v) + "/s" : u === "s" ? fmtDur(v * 1e9) : u === "ns" ? fmtDur(v) : fmtCount(v);
+const fmtUnit = { "B/s": v => fmtBytes(v) + "/s", s: v => v === 0 ? "0 s" : fmtDur(v * 1e9), ns: fmtDur, B: fmtBytes, "%": v => v.toFixed(1) + "%",
+  x: v => v.toFixed(2) + "x", count: v => Math.abs(v) < 1e4 && Number.isInteger(v) ? String(v) : fmtCount(v) };
+const fmtVal = (v, u) => fmtUnit[u] ? fmtUnit[u](v) : fmtCount(v) + " ops/s";
+const fmtAxis = (v, u) => fmtUnit[u] ? fmtUnit[u](v) : fmtCount(v);
 const pct = (v, d = 1) => (v * 100).toFixed(d) + "%";
-const spct = v => (v >= 0 ? "+" : "") + v.toFixed(1) + "%";
+const spct = v => v == null ? "up from 0" : (v >= 0 ? "+" : "") + v.toFixed(1) + "%";
 const pval = p => p == null ? "" : p < 0.001 ? "p < .001" : "p = " + p.toFixed(3).replace(/^0/, "");
 
 // ---- data model
@@ -195,6 +198,8 @@ const verdictClass = v => v === "better" ? "better" : v === "worse" ? "worse" : 
 const verdictShort = v => v === "better" ? "better" : v === "worse" ? "worse" : v === "no significant difference" ? "n.s." : "n < 3";
 const stabClass = s => s === "single run" ? "single" : s;
 const multi = targets.length > 1;
+const programs = D.mode === "app" || D.mode === "impact";
+const ciPct = s => s.mean ? "± " + ((s.ci95_hi - s.mean) / Math.abs(s.mean) * 100).toFixed(1) + "%" : "±" + (s.ci95_hi ? " –" : " 0");
 )FSB";
 
 const char* const kScript2 = R"FSB(
@@ -327,11 +332,14 @@ function header() {
   const meta = [D.started_at.replace("T", " "), s.hostname, s.os, s.kernel, `${s.cpu} (${s.cpu_count} threads)`,
     fmtBytes(s.ram_bytes) + " RAM"].filter(Boolean).map(esc).join(" · ");
   const conf = `profile <b>${esc(c.profile)}</b> · <b>${c.repeat}</b> measured round${c.repeat === 1 ? "" : "s"}` +
-    (c.warmup ? ` after ${c.warmup} warm-up` : "") + ` · data ${fmtBytes(c.file_size)} · ${c.duration_s} s per timed run · total ${(D.total_seconds / 60).toFixed(1)} min`;
-  return `<div class="topbar"><div><h1>Filesystem benchmark report</h1><div class="meta">${meta}</div><div class="meta">${conf}</div></div>
+    (c.warmup ? ` after ${c.warmup} warm-up` : "") + (programs ? "" : ` · data ${fmtBytes(c.file_size)}`) + (c.duration_s ? ` · ${c.duration_s} s per timed run` : "") + ` · total ${(D.total_seconds / 60).toFixed(1)} min`;
+  const title = { app: "Program cost report", impact: "Program impact report" }[D.mode] || "Filesystem benchmark report";
+  document.title = title;
+  return `<div class="topbar"><div><h1>${title}</h1><div class="meta">${meta}</div><div class="meta">${conf}</div></div>
     <button class="theme" onclick="toggleTheme()">Light / dark</button></div>`;
 }
 function tiles() {
+  const c0 = D.config;
   const out = [];
   const st = { PASS: 0, FAIL: 0, "N/A": 0, SKIP: 0 };
   D.tests.forEach(t => st[t.status]++);
@@ -340,8 +348,8 @@ function tiles() {
       <div class="s">${st.FAIL ? `<span class="fail">${st.FAIL} failed</span> · ` : ""}${st["N/A"]} n/a · ${st.SKIP} skipped</div></div>`);
   const ok = D.aggregates.filter(a => a.values.length);
   if (D.aggregates.length) {
-    out.push(`<div class="tile"><div class="k">Benchmark cases</div><div class="v">${new Set(D.aggregates.map(keyOf)).size}</div>
-      <div class="s">${D.runs.length} runs on ${targets.length} target${targets.length > 1 ? "s" : ""}${D.aggregates.some(a => a.failed_runs) ? ` · <span class="fail">${D.aggregates.reduce((n, a) => n + a.failed_runs, 0)} failed runs</span>` : ""}</div></div>`);
+    out.push(`<div class="tile"><div class="k">${programs ? "Metrics" : "Benchmark cases"}</div><div class="v">${new Set(D.aggregates.map(keyOf)).size}</div>
+      <div class="s">${programs ? `${targets.length} ${D.mode === "app" ? "program" : "state"}${targets.length > 1 ? "s" : ""} · ${c0.repeat} rounds` : `${D.runs.length} runs on ${targets.length} target${targets.length > 1 ? "s" : ""}`}${D.aggregates.some(a => a.failed_runs) ? ` · <span class="fail">${D.aggregates.reduce((n, a) => n + a.failed_runs, 0)} failed runs</span>` : ""}</div></div>`);
     const cls = ["stable", "ok", "noisy", "unstable", "single run"], cnt = {};
     ok.forEach(a => { cnt[a.stats.stability] = (cnt[a.stats.stability] || 0) + 1; });
     const cols = { stable: "var(--good)", ok: "var(--ok)", noisy: "var(--warn)", unstable: "var(--bad)", "single run": "var(--border)" };
@@ -366,17 +374,24 @@ function tiles() {
   return `<div class="tiles">${out.join("")}</div>`;
 }
 function targetsTable() {
+  const dot = i => `<i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${color(i)}"></i>`;
+  if (programs) {
+    const f = D.targets[0] || {};
+    return `<h2>${D.mode === "app" ? "Programs" : "States compared"}</h2><div class="card scroll"><table><tr><th></th><th>Name</th><th>Command</th></tr>
+    ${D.targets.map((t, i) => `<tr><td>${dot(i)}</td><td><b>${esc(labelOf(t.path))}</b></td><td class="mono" style="white-space:normal">${esc(t.command) || '<span class="muted">no program running</span>'}</td></tr>`).join("")}</table></div>
+    <p class="note">Watched filesystem: ${esc(f.fs_type)} on ${esc(f.device)}, mounted at ${esc(f.mount_point)}.</p>`;
+  }
   return `<h2>Targets</h2><div class="card scroll"><table><tr><th></th><th>Path</th><th>Filesystem</th><th>Device</th><th class="num">Block</th><th class="num">Capacity</th><th>Mount options</th></tr>
   ${D.targets.map((t, i) => `<tr><td><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${color(i)}"></i></td><td class="mono">${esc(t.path)}</td><td><b>${esc(t.fs_type)}</b></td><td class="mono">${esc(t.device)}</td><td class="num">${t.block_size || ""}</td><td class="num">${t.total_bytes ? fmtBytes(t.total_bytes) : ""}</td><td class="mono muted" style="white-space:normal">${esc(t.mount_options)}</td></tr>`).join("")}</table></div>`;
 }
 function benchSection() {
   if (!groups.length) return "";
   const cats = [...new Set(groups.map(g => g.category))];
-  let s = `<h2>Benchmarks</h2><nav class="cats">${cats.map(c => `<a href="#cat-${esc(c)}">${esc(c)}</a>`).join("")}</nav>
-    <div class="toolbar"><input type="search" id="q" placeholder="Filter benchmarks, e.g. rand_read direct"><label><input type="checkbox" id="noisy"> only noisy / unstable</label></div>`;
+  let s = `<h2>${programs ? "Results" : "Benchmarks"}</h2><nav class="cats">${cats.map(c => `<a href="#cat-${esc(c)}">${esc(c)}</a>`).join("")}</nav>
+    <div class="toolbar"><input type="search" id="q" placeholder="${programs ? "Filter metrics, e.g. disk" : "Filter benchmarks, e.g. rand_read direct"}"><label><input type="checkbox" id="noisy"> only noisy / unstable</label></div>`;
   const head = multi
-    ? `<tr><th>Params</th>${targets.map((t, i) => `<th class="num"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color(i)}"></i> ${esc(labelOf(t))}</th><th>runs</th>`).join("")}${targets.slice(1).map(t => `<th>${esc(labelOf(t))} vs ${esc(labelOf(targets[0]))}</th>`).join("")}</tr>`
-    : `<tr><th>Params</th><th class="num">Mean</th><th class="num">95% CI</th><th class="num">CV</th><th>Runs (dots) · CI · mean</th><th>Throughput over time</th><th class="num">p50</th><th class="num">p99</th><th>Stability</th></tr>`;
+    ? `<tr><th>${programs ? "Metric" : "Params"}</th>${targets.map((t, i) => `<th class="num"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color(i)}"></i> ${esc(labelOf(t))}</th><th>runs</th>`).join("")}${targets.slice(1).map(t => `<th>${esc(labelOf(t))} vs ${esc(labelOf(targets[0]))}</th>`).join("")}</tr>`
+    : `<tr><th>${programs ? "Metric" : "Params"}</th><th class="num">Mean</th><th class="num">95% CI</th><th class="num">CV</th><th>Runs (dots) · CI · mean</th><th>Over time</th><th class="num">p50</th><th class="num">p99</th><th>Stability</th></tr>`;
   for (const c of cats) {
     s += `<h3 id="cat-${esc(c)}">${esc(c)}</h3><div class="card scroll"><table class="bench">${head}`;
     for (const g of groups.filter(g => g.category === c)) {
@@ -397,7 +412,7 @@ function rowHtml(g, r, ri) {
   if (!multi) {
     const a = as[0];
     if (!a.values.length) return `<tr ${attrs}><td class="p">${esc(r.params)}</td><td colspan="8"><span class="badge b-error">error</span> <span class="muted">${esc(a.error)}</span></td></tr>`;
-    const s = a.stats, ci = s.n > 1 ? "± " + ((s.ci95_hi - s.mean) / Math.abs(s.mean) * 100).toFixed(1) + "%" : "n/a";
+    const s = a.stats, ci = s.n > 1 ? ciPct(s) : "n/a";
     return `<tr ${attrs}><td class="p">${esc(r.params)}</td><td class="num"><b>${fmtVal(s.mean, a.unit)}</b></td><td class="num">${ci}</td>
       <td class="num">${s.n > 1 ? pct(s.cv) : "n/a"}</td><td>${strip(a, dom, 0)}</td><td>${spark(a, 0)}</td>
       <td class="num">${a.latency_ns ? fmtDur(a.latency_ns.p50) : ""}</td><td class="num">${a.latency_ns ? fmtDur(a.latency_ns.p99) : ""}</td>
@@ -409,7 +424,7 @@ function rowHtml(g, r, ri) {
     if (!a) { cells += `<td class="num muted">–</td><td></td>`; return; }
     if (!a.values.length) { cells += `<td class="num"><span class="badge b-error">error</span></td><td></td>`; return; }
     const s = a.stats;
-    cells += `<td class="num"><b>${fmtVal(s.mean, a.unit)}</b><br><span class="muted">${s.n > 1 ? "± " + ((s.ci95_hi - s.mean) / Math.abs(s.mean) * 100).toFixed(1) + "% · CV " + pct(s.cv) : "1 run"}</span></td><td>${strip(a, dom, i)}</td>`;
+    cells += `<td class="num"><b>${fmtVal(s.mean, a.unit)}</b><br><span class="muted">${s.n > 1 ? ciPct(s) + " · CV " + pct(s.cv) : "1 run"}</span></td><td>${strip(a, dom, i)}</td>`;
   });
   targets.slice(1).forEach(t => {
     const c = cmpOf[r.key + "@" + t];
@@ -451,11 +466,11 @@ function detailHtml(g, r) {
   // timeline
   const tl = as.filter(([, , a]) => a.timeline && a.timeline.values.length > 1);
   if (tl.length) {
-    const tu = u === "B/s" ? "B/s" : "ops";
-    panels.push(`<div class="panel"><h4>Rate during the median run (${tl[0][2].timeline.interval_s * 1000} ms intervals)</h4>${chart({
+    const own = tl[0][2].timeline.unit, tu = own || (u === "B/s" ? "B/s" : "ops");
+    panels.push(`<div class="panel"><h4>${own ? "Over time in" : "Rate during"} the median run (${+(tl[0][2].timeline.interval_s * 1000).toFixed(1)} ms intervals)</h4>${chart({
       series: tl.map(([, i, a]) => ({ color: color(i), points: a.timeline.values.map((v, k) => [(k + 1) * a.timeline.interval_s, v]) })),
-      xFmt: v => v.toFixed(v < 10 ? 1 : 0) + " s", yFmt: v => tu === "B/s" ? fmtBytes(v) + "/s" : fmtCount(v) + "/s", xLabel: "elapsed" })}
-      <p class="note">Dips and steps show write-back throttling, SLC-cache exhaustion or garbage collection that an average hides.</p></div>`);
+      xFmt: v => v.toFixed(v < 10 ? 1 : 0) + " s", yFmt: v => own ? fmtAxis(v, own) : tu === "B/s" ? fmtBytes(v) + "/s" : fmtCount(v) + "/s", xLabel: "elapsed" })}
+      ${own ? (multi ? legend(tl.map(([t, i]) => [color(i), labelOf(t)])) : "") : `<p class="note">Dips and steps show write-back throttling, SLC-cache exhaustion or garbage collection that an average hides.</p>`}</div>`);
   }
   // latency
   const lt = as.filter(([, , a]) => a.latency_ns && a.latency_ns.hist && a.latency_ns.hist.length);
@@ -496,7 +511,9 @@ function featuresSection() {
     ${names.map(n => `<tr><td>${esc(n)}</td>${targets.map(t => `<td style="white-space:normal">${esc(val[n + "@" + t] ?? "–")}</td>`).join("")}</tr>`).join("")}</table></div>`;
 }
 function methodSection() {
-  return `<h2>How to read this report</h2><div class="method">
+  const intro = D.mode === "app" ? `<p><b>What is counted.</b> Every process the program starts is included, however briefly it lives. "Program" figures belong to the program alone. "Disk" and "system" figures cover the whole machine while it ran, so anything else that was active is in them. Data still in memory when the program ends is flushed and counted as disk traffic. Every figure is a cost: less is better.</p>`
+    : D.mode === "impact" ? `<p><b>How impact is measured.</b> Small operations run at a fixed, light pace, first without and then with the program running; every other round swaps the order so that slow drift cancels out. A longer time per operation means the program gets in the way of everything else. Differences can also be improvements: a busy CPU often clocks higher than an idle one.</p>` : "";
+  return `<h2>How to read this report</h2><div class="method">${intro}
   <p><b>Rounds.</b> Every benchmark case runs once per round, and rounds go round-robin over all cases, so slow drift spreads evenly instead of biasing one case. Warm-up rounds are not recorded. The filesystem is flushed before each case.</p>
   <p><b>Mean and 95% CI.</b> The headline is the mean of the per-round values. The confidence interval uses Student's t with n − 1 degrees of freedom; with few rounds it is wide, so add rounds (<span class="mono">--repeat</span>) to tighten it.</p>
   <p><b>CV</b> (standard deviation ÷ mean) measures run-to-run noise: stable ≤ 2%, ok ≤ 5%, noisy ≤ 10%, unstable above. Noisy results need more rounds or a quieter system before small differences mean anything.</p>
@@ -598,6 +615,7 @@ void write_html(const fs::path& out, const RunSummary& sum) {
     };
     std::string desc = "{";
     for (auto& d : bench_registry()) desc += (desc.size() > 1 ? "," : "") + js(d.id()) + ":" + js(d.description);
+    for (auto& [id, text] : app_descriptions()) desc += "," + js(id) + ":" + js(text);
     desc += "}";
     doc.insert(doc.rfind('}'), ",\n  \"descriptions\": " + desc + "\n");
     o << kHead << doc << kScript1 << kScript2 << kScript3 << kScript4 << kScript5;

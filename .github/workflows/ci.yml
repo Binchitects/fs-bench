@@ -2,6 +2,7 @@ name: build-and-test
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -39,6 +40,17 @@ jobs:
           "$FSB" bench -t "$RUNNER_TEMP/fsb" --profile quick --repeat 2 --file-size 128M --duration 0.5s --files 1000 \
             --tree-files 300 --no-color --json bench-results.json --md bench-report.md --html bench-report.html \
             --csv bench.csv --log bench-runs.jsonl
+
+      - name: Program cost and impact
+        shell: bash
+        run: |
+          FSB="$PWD/$FSB"
+          "$FSB" --version
+          "$FSB" app -t "$RUNNER_TEMP/fsb" -r 3 --no-color -c "eight=\"$FSB\" selftest-helper write \"$RUNNER_TEMP/fsb/a.bin\" 8" \
+            -c "sixteen=\"$FSB\" selftest-helper write \"$RUNNER_TEMP/fsb/a.bin\" 16" \
+            --json app-results.json --md app-report.md --html app-report.html
+          "$FSB" impact -t "$RUNNER_TEMP/fsb" -r 3 --duration 1s --no-color --json impact-results.json --html impact-report.html \
+            -- "$FSB" selftest-helper spin 30
 
       - name: Merge saved results
         shell: bash

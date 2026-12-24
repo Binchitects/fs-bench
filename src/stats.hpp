@@ -44,13 +44,16 @@ const char* stability(const Sample& s);  // "stable" | "ok" | "noisy" | "unstabl
 struct Comparison {
     enum class Verdict { Insufficient, Same, Better, Worse };
     Verdict verdict = Verdict::Insufficient;
-    double diff_pct = 0;               // (mean_B - mean_A) / mean_A * 100
+    double diff_pct = 0;               // (mean_B - mean_A) / mean_A * 100; +-infinity if mean_A is 0
     double diff_lo_pct = 0, diff_hi_pct = 0;  // 95% CI of the difference, relative to mean_A
     double t = 0, df = 0, p = 1;       // test statistic, Welch-Satterthwaite dof, two-sided p-value
 };
 
 // `higher_is_better` decides whether a significant positive difference is Better or Worse.
 Comparison welch(const Sample& a, const Sample& b, bool higher_is_better, double alpha = 0.05);
+// The same test on a logarithmic scale: compares geometric means as a ratio. For skewed values that
+// differ by factors rather than by amounts, such as latencies. Falls back to welch() if any value is <= 0.
+Comparison welch_ratio(const std::vector<double>& a, const std::vector<double>& b, bool higher_is_better, double alpha = 0.05);
 const char* verdict_name(Comparison::Verdict v);
 
 }  // namespace fsb::stats
